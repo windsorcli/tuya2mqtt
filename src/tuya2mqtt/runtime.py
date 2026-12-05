@@ -258,7 +258,7 @@ class Runtime:
         workers = [d.worker for d in self._devices.values() if d.worker is not None]
         for worker in workers:
             worker.stop(0)
-        await asyncio.to_thread(lambda: [w.stop(STOP_TIMEOUT) for w in workers])
+        await asyncio.gather(*(asyncio.to_thread(w.stop, STOP_TIMEOUT) for w in workers))
         await asyncio.sleep(0)
         self._drain_events()
         for task in helpers:
