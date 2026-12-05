@@ -5,9 +5,11 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import cached_property
 from typing import Final
 
 from tuya2mqtt.profiles import Component, Entity, Light, Profile
+from tuya2mqtt.topics import Topics
 
 _NAME_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _ORIGIN_NAME: Final = "tuya2mqtt"
@@ -22,41 +24,6 @@ DEVICES_FIELDS: Final = {
     "last_seen": "last_seen",
 }
 INFO_VERSION_FIELD: Final = "version"
-
-
-def bridge_state_topic(base: str) -> str:
-    """The retained topic of the bridge state, `online` or `offline`."""
-    return f"{base}/bridge/state"
-
-
-def bridge_info_topic(base: str) -> str:
-    """The retained topic of the bridge info JSON."""
-    return f"{base}/bridge/info"
-
-
-def bridge_devices_topic(base: str) -> str:
-    """The retained topic of the device list JSON."""
-    return f"{base}/bridge/devices"
-
-
-def availability_topic(base: str, device_id: str) -> str:
-    """The retained availability topic of one device."""
-    return f"{base}/{device_id}/availability"
-
-
-def state_topic(base: str, device_id: str, key: str) -> str:
-    """The retained state topic of one entity."""
-    return f"{base}/{device_id}/{key}/state"
-
-
-def command_topic(base: str, device_id: str, key: str) -> str:
-    """The `set` topic of one entity. Messages on it are not retained."""
-    return f"{base}/{device_id}/{key}/set"
-
-
-def config_topic(prefix: str, component: str, base: str, device_id: str, key: str) -> str:
-    """The retained discovery topic of one entity."""
-    return f"{prefix}/{component}/{base}/{device_id}_{key}/config"
 
 
 @dataclass(frozen=True)
@@ -74,6 +41,11 @@ class Settings:
         levels = self.discovery_topic.split("/")
         if not all(levels) or any(c in self.discovery_topic for c in "+#"):
             raise ValueError("discovery_topic must be a topic with no wildcard")
+
+    @cached_property
+    def topics(self) -> Topics:
+        """The topic layout of the bridge."""
+        return Topics(base=self.base_topic, discovery_prefix=self.discovery_topic)
 
 
 @dataclass(frozen=True)
@@ -134,23 +106,23 @@ def _device_info(settings: Settings, device: Device) -> dict[str, object]:
 
 
 def _availability(settings: Settings, device: Device) -> dict[str, object]:
-    base = settings.base_topic
+    topics = settings.topics
     return {
         "availability": [
-            {"topic": bridge_state_topic(base)},
-            {"topic": availability_topic(base, device.device_id)},
+            {"topic": topics.bridge_state},
+            {"topic": topics.availability(device.device_id)},
         ],
         "availability_mode": "all",
     }
 
 
 def _entity_payload(settings: Settings, device: Device, entity: Entity) -> dict[str, object]:
-    base, dev = settings.base_topic, device.device_id
+    base, dev, topics = settings.base_topic, device.device_id, settings.topics
     payload: dict[str, object] = {
         "unique_id": f"{base}_{dev}_{entity.key}",
         "name": entity.name,
         "has_entity_name": True,
-        "state_topic": state_topic(base, dev, entity.key),
+        "state_topic": topics.state(dev, entity.key),
         "device": _device_info(settings, device),
         "origin": _origin(settings),
         **_availability(settings, device),
@@ -160,7 +132,7 @@ def _entity_payload(settings: Settings, device: Device, entity: Entity) -> dict[
     if not entity.enabled_by_default:
         payload["enabled_by_default"] = False
     if entity.writable:
-        payload["command_topic"] = command_topic(base, dev, entity.key)
+        payload["command_topic"] = topics.command(dev, entity.key)
     if entity.unit:
         payload["unit_of_measurement"] = entity.unit
     match entity.component:
@@ -191,13 +163,13 @@ def _entity_payload(settings: Settings, device: Device, entity: Entity) -> dict[
 
 
 def _light_payload(settings: Settings, device: Device, light: Light) -> dict[str, object]:
-    base, dev = settings.base_topic, device.device_id
+    base, dev, topics = settings.base_topic, device.device_id, settings.topics
     payload: dict[str, object] = {
         "unique_id": f"{base}_{dev}_{light.key}",
         "name": light.name,
         "has_entity_name": True,
-        "state_topic": state_topic(base, dev, light.switch.key),
-        "command_topic": command_topic(base, dev, light.switch.key),
+        "state_topic": topics.state(dev, light.switch.key),
+        "command_topic": topics.command(dev, light.switch.key),
         "payload_on": "ON",
         "payload_off": "OFF",
         "device": _device_info(settings, device),
@@ -206,8 +178,8 @@ def _light_payload(settings: Settings, device: Device, light: Light) -> dict[str
     }
     top = light.brightness.display_maximum if light.brightness else None
     if light.brightness is not None and top is not None:
-        payload["brightness_state_topic"] = state_topic(base, dev, light.brightness.key)
-        payload["brightness_command_topic"] = command_topic(base, dev, light.brightness.key)
+        payload["brightness_state_topic"] = topics.state(dev, light.brightness.key)
+        payload["brightness_command_topic"] = topics.command(dev, light.brightness.key)
         payload["brightness_scale"] = max(1, int(top))
     return payload
 
@@ -222,7 +194,7 @@ def _device_value(settings: Settings, device: Device, field: str) -> str:
 
 
 def _diagnostics(settings: Settings, device: Device) -> list[Message]:
-    base, dev = settings.base_topic, device.device_id
+    base, dev, topics = settings.base_topic, device.device_id, settings.topics
     specs: tuple[tuple[str, str, str, str | None], ...] = (
         ("diag_ip", "IP address", "ip", None),
         ("diag_protocol_version", "Protocol version", "version", None),
@@ -235,16 +207,16 @@ def _diagnostics(settings: Settings, device: Device) -> list[Message]:
             "unique_id": f"{base}_{dev}_{key}",
             "name": name,
             "has_entity_name": True,
-            "state_topic": bridge_devices_topic(base),
+            "state_topic": topics.bridge_devices,
             "value_template": _device_value(settings, device, field),
             "entity_category": "diagnostic",
-            "availability": [{"topic": bridge_state_topic(base)}],
+            "availability": [{"topic": topics.bridge_state}],
             "device": _device_info(settings, device),
             "origin": _origin(settings),
         }
         if device_class:
             payload["device_class"] = device_class
-        topic = config_topic(settings.discovery_topic, "sensor", base, dev, key)
+        topic = topics.discovery("sensor", dev, key)
         out.append(Message(topic, _dump(payload)))
     return out
 
@@ -256,11 +228,11 @@ def device_messages(settings: Settings, device: Device, profile: Profile) -> lis
     sensors (IP address, protocol version, profile, and last message). Entities that belong
     to a light have no message of their own.
     """
-    prefix, base, dev = settings.discovery_topic, settings.base_topic, device.device_id
+    dev, topics = device.device_id, settings.topics
     members = profile.light_members
     out = [
         Message(
-            config_topic(prefix, e.component.value, base, dev, e.key),
+            topics.discovery(e.component.value, dev, e.key),
             _dump(_entity_payload(settings, device, e)),
         )
         for e in profile.entities
@@ -268,7 +240,7 @@ def device_messages(settings: Settings, device: Device, profile: Profile) -> lis
     ]
     out.extend(
         Message(
-            config_topic(prefix, "light", base, dev, light.key),
+            topics.discovery("light", dev, light.key),
             _dump(_light_payload(settings, device, light)),
         )
         for light in profile.lights
@@ -283,21 +255,21 @@ def bridge_messages(settings: Settings) -> list[Message]:
     The diagnostic entities show the bridge state, the number of connected devices, and the
     bridge version.
     """
-    base, prefix = settings.base_topic, settings.discovery_topic
+    base, topics = settings.base_topic, settings.topics
     common: dict[str, object] = {
         "has_entity_name": True,
         "entity_category": "diagnostic",
         "device": _bridge_device(settings),
         "origin": _origin(settings),
     }
-    online: list[dict[str, str]] = [{"topic": bridge_state_topic(base)}]
+    online: list[dict[str, str]] = [{"topic": topics.bridge_state}]
     specs: tuple[tuple[str, str, dict[str, object]], ...] = (
         (
             "binary_sensor",
             "state",
             {
                 "name": "Bridge state",
-                "state_topic": bridge_state_topic(base),
+                "state_topic": topics.bridge_state,
                 "payload_on": "online",
                 "payload_off": "offline",
                 "device_class": "connectivity",
@@ -308,7 +280,7 @@ def bridge_messages(settings: Settings) -> list[Message]:
             "devices_connected",
             {
                 "name": "Connected devices",
-                "state_topic": bridge_devices_topic(base),
+                "state_topic": topics.bridge_devices,
                 "value_template": (
                     f"{{{{ value_json | selectattr('{DEVICES_FIELDS['connected']}')"
                     " | list | length }}"
@@ -321,7 +293,7 @@ def bridge_messages(settings: Settings) -> list[Message]:
             "version",
             {
                 "name": "Bridge version",
-                "state_topic": bridge_info_topic(base),
+                "state_topic": topics.bridge_info,
                 "value_template": f"{{{{ value_json.{INFO_VERSION_FIELD} }}}}",
                 "availability": online,
             },
@@ -329,7 +301,7 @@ def bridge_messages(settings: Settings) -> list[Message]:
     )
     return [
         Message(
-            config_topic(prefix, component, base, "bridge", key),
+            topics.discovery(component, "bridge", key),
             _dump({**common, **extra, "unique_id": f"{base}_bridge_{key}"}),
         )
         for component, key, extra in specs
@@ -337,8 +309,7 @@ def bridge_messages(settings: Settings) -> list[Message]:
 
 
 def _removal(settings: Settings, component: str, device_id: str, key: str) -> Message:
-    topic = config_topic(settings.discovery_topic, component, settings.base_topic, device_id, key)
-    return Message(topic, "")
+    return Message(settings.topics.discovery(component, device_id, key), "")
 
 
 def _keys(profile: Profile) -> set[tuple[str, str]]:
