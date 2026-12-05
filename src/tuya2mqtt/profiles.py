@@ -5,16 +5,20 @@ profiles are never merged:
 
 1. A user profile for the device ID.
 2. A user profile for the product ID.
-3. A vendored Tuya Local profile for the product ID.
-4. A read-only profile made from the `tinytuya wizard` mapping of the device.
-5. A built-in profile for the Tuya category code.
-6. A read-only fallback profile made from the DPs that the device reports.
+3. A vendored Tuya Local profile for the product ID. A profile whose DPs do not fit the
+   DPs of the device is skipped with a warning.
+4. A vendored Tuya Local profile whose DP set equals the DP set of the device.
+5. A read-only profile made from the `tinytuya wizard` mapping of the device.
+6. A built-in profile for the Tuya category code.
+7. A read-only fallback profile made from the DPs that the device reports.
 
 A user, vendored, or built-in profile MAY leave out the type and range of a DP.
 The bridge then takes them from the wizard mapping of the device.
 
 Profile files are untrusted input. The loader parses them with `yaml.safe_load`
 after it checks size, depth, and aliases, and it validates every field.
+A field that changes the meaning of a value and that the bridge cannot apply (`conditions`,
+`constraint`, `invert`, `precision`) makes the file invalid.
 """
 
 import json
@@ -47,6 +51,7 @@ MAX_PAYLOAD: Final = 255
 MAX_SCALE: Final = 9
 _BOUND: Final = 10**12
 
+DEVICE_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KEY_RE: Final = re.compile(r"[a-z0-9_]{1,64}")
 _CLASS_RE: Final = re.compile(r"[a-z_]{1,32}")
 _NUMBER_RE: Final = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,15})?")
@@ -59,6 +64,10 @@ class ProfileError(ValueError):
 
 class ValidationError(ValueError):
     """A `set` payload does not fit the DP of an entity."""
+
+
+class FormatError(ValueError):
+    """A DP value from the device does not fit the DP type of an entity."""
 
 
 class DpType(StrEnum):
@@ -118,6 +127,15 @@ _WIZARD_TYPES: Final = {
     "raw": DpType.RAW,
 }
 _STATE_CLASSES: Final = frozenset({"measurement", "total", "total_increasing"})
+_UNSUPPORTED_FIELDS: Final = ("conditions", "constraint", "invert", "precision")
+_REPORTED_TYPES: Final = {
+    DpType.BOOLEAN: (bool,),
+    DpType.INTEGER: (int,),
+    DpType.ENUM: (str,),
+    DpType.STRING: (str,),
+    DpType.BITFIELD: (int,),
+    DpType.RAW: (int, str),
+}
 
 
 @dataclass(frozen=True)
@@ -140,13 +158,16 @@ class Entity:
     state_class: str | None = None
     entity_category: str | None = None
     enabled_by_default: bool = True
+    force: bool = False
+    remap: tuple[tuple[str, str], ...] = ()
+    _cut_logged: list[bool] = field(default_factory=list, init=False, compare=False, repr=False)
 
     def validate(self, payload: str) -> DpValue:
         """Convert a `set` payload to the raw DP value.
 
         A boolean payload is `ON` or `OFF`. An integer payload is a plain decimal in
         display units; the method applies `scale` and checks `minimum`, `maximum`, and `step`.
-        An enum payload is one of `options`.
+        An enum payload is one of `options`; the method returns the matching raw value.
 
         Args:
             payload: The text of the MQTT `set` message.
@@ -171,6 +192,9 @@ class Entity:
             case DpType.ENUM:
                 if payload not in self.options:
                     raise ValidationError("payload is not one of the options")
+                for raw, label in self.remap:
+                    if label == payload:
+                        return raw
                 return payload
             case _:
                 raise ValidationError("DP type is not writable")
@@ -193,24 +217,55 @@ class Entity:
     def format(self, raw: object) -> str:
         """Convert a raw DP value to the text of a state message.
 
-        An integer is scaled by `scale`: raw 215 with scale 1 gives `21.5`.
+        An integer is scaled by `scale`: raw 215 with scale 1 gives `21.5`. An enum with a
+        `value` remap gives the label of the raw value. The method cuts a string, enum,
+        bitfield, or raw value at `MAX_PAYLOAD` characters and logs the first cut.
 
         Raises:
-            ValueError: The value has the wrong Python type for the DP type.
+            FormatError: The value has the wrong Python type for the DP type, or an enum
+                value is not one of the options.
         """
+        kind = type(raw).__name__
         match self.dp_type:
             case DpType.BOOLEAN:
                 if not isinstance(raw, bool):
-                    raise ValueError("expected a boolean")
+                    raise FormatError(f"expected a boolean, got {kind}")
                 return "ON" if raw else "OFF"
             case DpType.INTEGER:
                 if isinstance(raw, bool) or not isinstance(raw, int):
-                    raise ValueError("expected an integer")
+                    raise FormatError(f"expected an integer, got {kind}")
                 return f"{Decimal(raw).scaleb(-self.scale):.{self.scale}f}"
             case _:
                 if isinstance(raw, bool) or not isinstance(raw, (int, str)):
-                    raise ValueError("expected a string or an integer")
-                return str(raw)[:MAX_PAYLOAD]
+                    raise FormatError(f"expected a string or an integer, got {kind}")
+                text = str(raw)
+                if self.dp_type is DpType.ENUM:
+                    return self._enum_label(text)
+                return self._cut(text)
+
+    def _enum_label(self, text: str) -> str:
+        if self.remap:
+            for raw, label in self.remap:
+                if raw == text:
+                    return label
+            raise FormatError("enum value is not one of the options")
+        if self.options and text not in self.options:
+            raise FormatError("enum value is not one of the options")
+        return self._cut(text)
+
+    def _cut(self, text: str) -> str:
+        if len(text) <= MAX_PAYLOAD:
+            return text
+        if not self._cut_logged:
+            self._cut_logged.append(True)
+            log.warning(
+                "Value of DP %d (%s) has %d characters; the state message keeps %d",
+                self.dp,
+                self.key,
+                len(text),
+                MAX_PAYLOAD,
+            )
+        return text[:MAX_PAYLOAD]
 
     @property
     def display_minimum(self) -> Decimal | None:
@@ -230,12 +285,13 @@ class Entity:
 
 @dataclass(frozen=True)
 class Light:
-    """A Home Assistant light made from a switch entity and an optional brightness entity."""
+    """A Home Assistant light made from a switch, a brightness, and a colour temperature DP."""
 
     key: str
     name: str
     switch: Entity
     brightness: Entity | None = None
+    color_temp: Entity | None = None
 
 
 @dataclass(frozen=True)
@@ -261,9 +317,15 @@ class Profile:
         keys: set[str] = set()
         for light in self.lights:
             keys.add(light.switch.key)
-            if light.brightness is not None:
-                keys.add(light.brightness.key)
+            for member in (light.brightness, light.color_temp):
+                if member is not None:
+                    keys.add(member.key)
         return frozenset(keys)
+
+    @property
+    def forced_dps(self) -> frozenset[int]:
+        """The DPs that the profile marks `force`. The device sends these only on request."""
+        return frozenset(e.dp for e in self.entities if e.force)
 
 
 @dataclass(frozen=True)
@@ -295,6 +357,10 @@ class DpSpec:
     options: tuple[str, ...]
     unit: str | None
     state_class: str | None
+    step: int | None = None
+    force: bool = False
+    optional: bool = False
+    remap: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -320,6 +386,33 @@ class ProfileDoc:
     entities: tuple[EntitySpec, ...]
     source: str = ""
 
+    @property
+    def dp_specs(self) -> dict[int, tuple[DpSpec, ...]]:
+        """The DP specs of all entities, grouped by DP ID."""
+        out: dict[int, list[DpSpec]] = {}
+        for entity in self.entities:
+            for dp in entity.dps:
+                out.setdefault(dp.dp, []).append(dp)
+        return {dp: tuple(specs) for dp, specs in out.items()}
+
+    def fits(self, reported: Mapping[int, object], *, exact: bool) -> bool:
+        """Say whether the DPs of the device match the DPs of this profile.
+
+        Every DP that is not optional must be present with a value of the DP type. If `exact`
+        is true, the device must not report a DP that the profile lacks.
+        """
+        specs = self.dp_specs
+        if not specs:
+            return False
+        for dp, group in specs.items():
+            if dp not in reported:
+                if all(not s.optional for s in group):
+                    return False
+                continue
+            if not all(_value_fits(s.dp_type, reported[dp]) for s in group):
+                return False
+        return not exact or set(reported) <= set(specs)
+
 
 @dataclass(frozen=True)
 class Catalog:
@@ -336,6 +429,14 @@ class DirectoryLoad:
 
     docs: tuple[ProfileDoc, ...]
     errors: tuple[str, ...] = field(default=())
+
+
+def _value_fits(dp_type: DpType | None, value: object) -> bool:
+    if dp_type is None:
+        return True
+    if isinstance(value, bool) and dp_type is not DpType.BOOLEAN:
+        return False
+    return isinstance(value, _REPORTED_TYPES[dp_type])
 
 
 def slug(text: str) -> str:
@@ -435,7 +536,7 @@ def _id_set(value: object, where: str, *, products: bool = False) -> frozenset[s
     out: set[str] = set()
     for item in items:
         value = _map(item, where).get("id") if products else item
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+        if not isinstance(value, str) or not DEVICE_ID_RE.fullmatch(value):
             raise ProfileError(f"{where} has an item that is not a valid ID")
         out.add(value)
     return frozenset(out)
@@ -448,13 +549,56 @@ def _scale_exponent(divisor: int) -> int:
     return exponent
 
 
+def _reject_unsupported(item: dict[str, object], where: str) -> None:
+    for name in _UNSUPPORTED_FIELDS:
+        if name in item:
+            raise ProfileError(f"{where}.{name} is not supported")
+
+
+def _parse_mapping_entries(
+    raw: object, where: str, dp_type: DpType | None
+) -> tuple[int | None, int | None, tuple[str, ...], tuple[tuple[str, str], ...]]:
+    scale: int | None = None
+    step: int | None = None
+    pairs: list[tuple[str, str]] = []
+    remapped = False
+    for index, entry in enumerate(_list(raw, where, MAX_OPTIONS)):
+        mapped = _map(entry, f"{where}[{index}]")
+        _reject_unsupported(mapped, f"{where}[{index}]")
+        if "scale" in mapped:
+            scale = _scale_exponent(_int(mapped["scale"], f"{where}[{index}].scale"))
+        if "step" in mapped:
+            step = _int(mapped["step"], f"{where}[{index}].step")
+            if step < 1:
+                raise ProfileError(f"{where}[{index}].step must be 1 or more")
+        value = mapped.get("dps_val")
+        if dp_type is DpType.BOOLEAN and "value" in mapped:
+            raise ProfileError(
+                f"{where}[{index}].value remaps a boolean DP, which is not supported"
+            )
+        if isinstance(mapped.get("value"), str) and isinstance(value, str):
+            if dp_type not in (None, DpType.ENUM, DpType.STRING):
+                raise ProfileError(f"{where}[{index}].value is allowed only for enum DPs")
+            label = _text(mapped["value"], f"{where}[{index}].value")
+            remapped = remapped or label != value
+            pairs.append((_text(value, f"{where}[{index}].dps_val"), label))
+        elif isinstance(value, (str, int)) and not isinstance(value, bool):
+            text = _text(str(value), f"{where}[{index}].dps_val")
+            pairs.append((text, text))
+    labels = tuple(dict.fromkeys(label for _, label in pairs))
+    if remapped and len({r for r, _ in pairs}) != len(pairs):
+        raise ProfileError(f"{where} maps one raw value twice")
+    return scale, step, labels, tuple(pairs) if remapped else ()
+
+
 def _parse_dp(raw: object, where: str) -> DpSpec:
     item = _map(raw, where)
+    _reject_unsupported(item, where)
     dp_type: DpType | None = None
     if "type" in item:
         word = _text(item["type"], f"{where}.type")
         if word not in _TUYA_LOCAL_TYPES:
-            raise ProfileError(f"{where}.type is not a known DP type")
+            raise ProfileError(f"{where}.type {word} is not a supported DP type")
         dp_type = _TUYA_LOCAL_TYPES[word]
     minimum = maximum = None
     if "range" in item:
@@ -463,15 +607,9 @@ def _parse_dp(raw: object, where: str) -> DpSpec:
         maximum = _int(bounds["max"], f"{where}.range.max") if "max" in bounds else None
         if minimum is not None and maximum is not None and minimum > maximum:
             raise ProfileError(f"{where}.range has a minimum above its maximum")
-    scale: int | None = None
-    options: list[str] = []
-    for index, entry in enumerate(_list(item.get("mapping", []), f"{where}.mapping", MAX_OPTIONS)):
-        mapped = _map(entry, f"{where}.mapping[{index}]")
-        if "scale" in mapped:
-            scale = _scale_exponent(_int(mapped["scale"], f"{where}.mapping.scale"))
-        value = mapped.get("dps_val")
-        if isinstance(value, (str, int)) and not isinstance(value, bool):
-            options.append(_text(str(value), f"{where}.mapping.dps_val"))
+    scale, step, options, remap = _parse_mapping_entries(
+        item.get("mapping", []), f"{where}.mapping", dp_type
+    )
     state_class = item.get("class")
     if state_class is not None and state_class not in _STATE_CLASSES:
         state_class = None
@@ -484,14 +622,19 @@ def _parse_dp(raw: object, where: str) -> DpSpec:
         scale=scale,
         minimum=minimum,
         maximum=maximum,
-        options=tuple(dict.fromkeys(options)),
+        options=options,
         unit=unit,
         state_class=state_class if isinstance(state_class, str) else None,
+        step=step,
+        force=_bool(item["force"], f"{where}.force") if "force" in item else False,
+        optional=_bool(item["optional"], f"{where}.optional") if "optional" in item else False,
+        remap=remap,
     )
 
 
 def _parse_entity(raw: object, where: str) -> EntitySpec:
     item = _map(raw, where)
+    _reject_unsupported(item, where)
     name = _text(item["name"], f"{where}.name") if "name" in item else None
     translation = item.get("translation_key")
     hint = _word(translation, f"{where}.translation_key") if translation is not None else None
@@ -592,6 +735,8 @@ def load_catalog(profiles_dir: Path | None = None, vendored_dir: Path | None = N
     parts: list[tuple[str, DirectoryLoad]] = [("built-in", load_builtin())]
     if vendored_dir is not None:
         parts.append(("vendored", load_directory(vendored_dir)))
+        if not (vendored_dir / "LICENSE.md").is_file():
+            log.warning("vendored profile directory %s has no LICENSE.md", vendored_dir)
     if profiles_dir is not None:
         parts.append(("user", load_directory(profiles_dir)))
     for label, loaded in parts:
@@ -725,6 +870,7 @@ class _Shape:
     minimum: int | None
     maximum: int | None
     options: tuple[str, ...]
+    remap: tuple[tuple[str, str], ...]
     unit: str | None
 
 
@@ -737,10 +883,11 @@ def _resolve(dp: DpSpec, mapped: MappingDp | None) -> _Shape | None:
     return _Shape(
         dp_type=dp_type,
         scale=dp.scale if dp.scale is not None else (mapped.scale if mapped else 0),
-        step=mapped.step if mapped else None,
+        step=dp.step if dp.step is not None else (mapped.step if mapped else None),
         minimum=dp.minimum if dp.minimum is not None else (mapped.minimum if mapped else None),
         maximum=dp.maximum if dp.maximum is not None else (mapped.maximum if mapped else None),
         options=dp.options or (mapped.options if mapped else ()),
+        remap=dp.remap if dp.options else (),
         unit=dp.unit or (mapped.unit if mapped else None),
     )
 
@@ -767,6 +914,8 @@ def _build_entity(
     needs = {"switch": DpType.BOOLEAN, "binary_sensor": DpType.BOOLEAN}
     needs |= {"number": DpType.INTEGER, "select": DpType.ENUM}
     if kind in needs and needs[kind] is not dp_type:
+        return None
+    if shape.remap and dp_type is not DpType.ENUM:
         return None
     writable = (kind in _WRITABLE_COMPONENTS or force_writable) and not dp.readonly
     if writable and dp_type not in _WRITABLE_TYPES:
@@ -803,6 +952,8 @@ def _build_entity(
         device_class=spec.device_class,
         state_class=dp.state_class,
         entity_category=category,
+        force=dp.force,
+        remap=shape.remap if dp_type is DpType.ENUM else (),
     )
 
 
@@ -811,6 +962,7 @@ def _build_light(
 ) -> tuple[list[Entity], Light] | None:
     by_name = {d.name: d for d in spec.dps}
     switch_dp, bright_dp = by_name.get("switch"), by_name.get("brightness")
+    temp_dp = by_name.get("color_temp")
     if switch_dp is None:
         return None
     base = spec.name or spec.hint or "light"
@@ -822,21 +974,35 @@ def _build_light(
     )
     if switch is None or not switch.writable:
         return None
-    brightness = None
-    if bright_dp is not None:
-        br_shape = _resolve(bright_dp, mapping.get(bright_dp.dp))
-        if br_shape is not None and br_shape.dp_type is DpType.INTEGER:
-            brightness = _build_entity(
-                spec, bright_dp, br_shape, keys, key_hint=f"{base}_brightness", force_writable=True
-            )
-    members = [switch] if brightness is None or not brightness.writable else [switch, brightness]
+    brightness = _light_level(spec, bright_dp, mapping, keys, f"{base}_brightness")
+    color_temp = _light_level(spec, temp_dp, mapping, keys, f"{base}_color_temp")
+    if color_temp is not None and (color_temp.minimum or 0) >= (color_temp.maximum or 0):
+        color_temp = None
+    members = [switch] + [m for m in (brightness, color_temp) if m is not None]
     light = Light(
         key=keys.take(base, switch_dp.dp),
         name=spec.name or _title(spec.hint or "light"),
         switch=switch,
-        brightness=members[1] if len(members) > 1 else None,
+        brightness=brightness,
+        color_temp=color_temp,
     )
     return members, light
+
+
+def _light_level(
+    spec: EntitySpec,
+    dp: DpSpec | None,
+    mapping: Mapping[int, MappingDp],
+    keys: _Keys,
+    key_hint: str,
+) -> Entity | None:
+    if dp is None:
+        return None
+    shape = _resolve(dp, mapping.get(dp.dp))
+    if shape is None or shape.dp_type is not DpType.INTEGER:
+        return None
+    entity = _build_entity(spec, dp, shape, keys, key_hint=key_hint, force_writable=True)
+    return entity if entity is not None and entity.writable else None
 
 
 def build_profile(doc: ProfileDoc, mapping: Mapping[int, MappingDp], source: str) -> Profile:
@@ -870,6 +1036,29 @@ def _first(docs: Iterable[ProfileDoc], match: str, field_name: str) -> list[Prof
     return [d for d in docs if match in getattr(d, field_name)]
 
 
+def _vendored_by_product(
+    docs: Iterable[ProfileDoc], product_id: str, reported: Mapping[int, object] | None
+) -> list[ProfileDoc]:
+    matches = _first(docs, product_id, "product_ids") if product_id else []
+    if not reported:
+        return matches[:1]
+    fitting = [d for d in matches if d.fits(reported, exact=False)]
+    if matches and not fitting:
+        log.warning(
+            "Vendored profile %s matches product %s but its DPs do not fit the DPs of the device",
+            matches[0].name,
+            product_id,
+        )
+    return fitting[:1]
+
+
+def _vendored_by_dps(
+    docs: Iterable[ProfileDoc], reported: Mapping[int, object]
+) -> list[ProfileDoc]:
+    fitting = [d for d in docs if d.fits(reported, exact=True)]
+    return sorted(fitting, key=lambda d: -len(d.dp_specs))[:1]
+
+
 def select_profile(
     catalog: Catalog,
     *,
@@ -879,12 +1068,17 @@ def select_profile(
     mapping: object = None,
     reported: Mapping[int, object] | None = None,
 ) -> Profile:
-    """Pick the profile of a device by the order in the module docstring."""
+    """Pick the profile of a device by the order in the module docstring.
+
+    `reported` holds the DPs of the device. If it is empty or None, the vendored profile
+    of the product ID is used without a check of its DPs, and the DP set step is skipped.
+    """
     parsed = parse_mapping(mapping)
     candidates: list[tuple[str, list[ProfileDoc]]] = [
         ("user:device", _first(catalog.user, device_id, "device_ids")),
         ("user:product", _first(catalog.user, product_id or "", "product_ids")),
-        ("vendored", _first(catalog.vendored, product_id or "", "product_ids")),
+        ("vendored", _vendored_by_product(catalog.vendored, product_id or "", reported)),
+        ("vendored:dps", _vendored_by_dps(catalog.vendored, reported) if reported else []),
     ]
     for source, docs in candidates:
         for doc in docs[:1]:

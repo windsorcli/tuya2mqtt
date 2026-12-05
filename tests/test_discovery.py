@@ -135,3 +135,22 @@ def test_light_topics() -> None:
     assert payload["command_topic"] == "tuya2mqtt/bf1234/lamp_switch/set"
     assert payload["brightness_state_topic"] == "tuya2mqtt/bf1234/lamp_brightness/state"
     assert payload["brightness_command_topic"] == "tuya2mqtt/bf1234/lamp_brightness/set"
+
+
+def test_light_brightness_minimum_and_color_temp() -> None:
+    doc = profiles.parse_profile(
+        "name: t\nentities:\n"
+        "  - entity: light\n    name: Lamp\n    dps:\n"
+        "      - {id: 1, name: switch, type: boolean}\n"
+        "      - {id: 2, name: brightness, type: integer, range: {min: 10, max: 1000}}\n"
+        "      - {id: 3, name: color_temp, type: integer, range: {min: 0, max: 1000}}\n",
+        "test",
+    )
+    profile = profiles.build_profile(doc, {}, "user:product")
+    msgs = discovery.device_messages(SETTINGS, DEVICE, profile)
+    payload = json.loads(next(m for m in msgs if "/light/" in m.topic).payload)
+    assert payload["brightness_command_template"] == "{{ [value | int, 10] | max }}"
+    assert payload["color_temp_kelvin"] is True
+    assert payload["min_kelvin"] == 2700
+    assert payload["color_temp_kelvin_command_topic"].endswith("/lamp_color_temp/set")
+    assert not any("lamp_color_temp/config" in m.topic for m in msgs)
