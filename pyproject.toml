@@ -4,10 +4,21 @@ version = "0.0.0"
 description = "Bridge between Tuya local devices and MQTT"
 requires-python = ">=3.13,<3.14"
 license = "MIT"
-dependencies = ["aiomqtt", "tinytuya"]
+dependencies = [
+    "aiomqtt",
+    "pyyaml>=6.0.4",
+    "tinytuya",
+]
 
 [dependency-groups]
-dev = ["hypothesis", "mypy", "pip-audit", "pytest", "ruff"]
+dev = [
+    "hypothesis",
+    "mypy",
+    "pip-audit",
+    "pytest",
+    "ruff",
+    "types-pyyaml>=6.0.12.20261122",
+]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
@@ -20,10 +31,17 @@ src = ["src", "tests"]
 target-version = "py313"
 
 [tool.ruff.lint]
-select = ["B", "E", "F", "I", "S", "UP", "W"]
+select = ["B", "D", "E", "F", "I", "S", "UP", "W"]
+ignore = ["D203", "D212", "D213"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"tests/**" = ["D", "S101"]
+"src/tuya2mqtt/__init__.py" = ["D104"]
+"src/tuya2mqtt/__main__.py" = ["D103"]
+"src/tuya2mqtt/config.py" = ["D101"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.mypy]
 strict = true
