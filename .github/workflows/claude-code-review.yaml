@@ -1,0 +1,303 @@
+name: Claude Code Review
+on:
+  pull_request:
+    types: [opened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  id-token: write
+
+# The review step only READS the diff and WRITES two files:
+#   /tmp/summary-block.md      — sticky summary body (required)
+#   /tmp/review-comments.json  — inline findings, JSON array (optional)
+# A deterministic "Publish review" step then does every GitHub write via
+# .github/scripts/publish-review.sh. Publishing lives outside the model's
+# tool sandbox, so it can never be permission-denied mid-run and the summary
+# is guaranteed to post even if the review step errors or hits its turn cap.
+jobs:
+  review:
+    name: Full Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action != 'synchronize' &&
+      github.event.pull_request.user.type != 'Bot' &&
+      !github.event.pull_request.draft
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Fetch base ref
+        run: git fetch --depth=1 origin ${{ github.base_ref }}
+      - uses: anthropics/claude-code-action@cfc3eb22bfed5c26ef66e3223c982af27e4524de # v1.0.231
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+          GH_REPO: ${{ github.repository }}
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          show_full_output: true
+          prompt: |
+            Review this pull request and produce two output files. Do NOT post
+            anything to GitHub yourself — a later CI step publishes what you
+            write. Your only job is to write the files.
+
+            Scope strictly to the diff. Read the changed set with
+            `git diff "origin/$BASE_REF"...HEAD` (full history is checked out).
+            Do NOT read files outside the changed set unless flagging a
+            specific, concrete concern. Skip style nits; focus on correctness,
+            security, and blast radius.
+
+            ## Output 1 — /tmp/summary-block.md (REQUIRED, always write it)
+
+            A sticky summary of the whole PR as it stands now. Write ONLY the
+            callout body — no HTML comment markers, the publish step adds them.
+            Exact shape:
+
+              > [!NOTE]
+              >
+              > **{Low|Medium|High} Risk**
+              >
+              > {One sentence: what the change affects and why this risk level
+              > is appropriate.}
+              >
+              > **Overview**
+              >
+              > {2-3 sentences on what the PR does at the highest level — the
+              > shape of the change, not a file list.}
+              >
+              > {Optional second paragraph: the most notable behavioral or
+              > structural detail — a rename, a new default, a migration.}
+
+            Tone: calm, specific, prose-first. No emojis, no bullet lists, no
+            "Test plan", under ~150 words. Risk level: Low for isolated,
+            reversible changes; Medium for shared infra/CLI/workflows or
+            changes to defaults; High for security, data-loss, or cross-cutting
+            changes. Write this file even when the PR is clean (say it's clean).
+
+            ## Output 2 — /tmp/review-comments.json (optional)
+
+            Inline, line-anchored findings as a JSON array. Omit the file, or
+            write `[]`, if there are no line-anchored findings. Each element:
+
+              {
+                "path": "relative/path.ext",
+                "line": 42,
+                "side": "RIGHT",
+                "body": "**{title}**\n\n_{Low|Medium|High} Severity_ · `path:line`\n\n{1-3 sentences on what's wrong and the concrete consequence}"
+              }
+
+            `line` must be a line present in the PR's current diff or GitHub
+            rejects the comment. For a multi-line span add `"start_line"` and
+            `"start_side": "RIGHT"`. Title: 4-10 words, imperative or
+            declarative, no trailing punctuation. Prefer a few high-signal
+            findings over many nits; if a finding can't be line-anchored, fold
+            it into the summary instead.
+
+            Write the two files and stop. Do not run `gh`, do not post, do not
+            edit the PR.
+          claude_args: |
+            --model claude-sonnet-4-6
+            --max-turns 40
+            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Write"
+            --disallowedTools WebSearch,WebFetch
+      - name: Publish review
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # The publish script is CI infrastructure that lives on main, not in the
+          # PR's own tree — a PR branch opened or last pushed before this script was
+          # added won't have it. Always run main's copy regardless of what commit
+          # the checkout step left in the working directory.
+          git fetch --depth=1 origin main
+          git show origin/main:.github/scripts/publish-review.sh > /tmp/publish-review.sh
+          bash /tmp/publish-review.sh
+
+  review-on-comment:
+    name: Full Review (on-demand)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    if: >-
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, '/review')
+    steps:
+      - name: Get PR details
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR_JSON=$(gh api repos/${{ github.repository }}/pulls/${{ github.event.issue.number }})
+          echo "head_sha=$(echo "$PR_JSON" | jq -r .head.sha)" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$(echo "$PR_JSON" | jq -r .base.ref)" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$(echo "$PR_JSON" | jq -r .head.ref)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr.outputs.head_ref }}
+          fetch-depth: 0
+      - name: Fetch base ref
+        run: git fetch --depth=1 origin ${{ steps.pr.outputs.base_ref }}
+      - uses: anthropics/claude-code-action@cfc3eb22bfed5c26ef66e3223c982af27e4524de # v1.0.231
+        env:
+          PR_NUMBER: ${{ github.event.issue.number }}
+          PR_HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          BASE_REF: ${{ steps.pr.outputs.base_ref }}
+          GH_REPO: ${{ github.repository }}
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          show_full_output: true
+          prompt: |
+            Review this pull request and produce two output files. Do NOT post
+            anything to GitHub yourself — a later CI step publishes what you
+            write. Your only job is to write the files.
+
+            Scope strictly to the diff. Read the changed set with
+            `git diff "origin/$BASE_REF"...HEAD` (full history is checked out).
+            Do NOT read files outside the changed set unless flagging a
+            specific, concrete concern. Skip style nits; focus on correctness,
+            security, and blast radius.
+
+            ## Output 1 — /tmp/summary-block.md (REQUIRED, always write it)
+
+            A sticky summary of the whole PR as it stands now. Write ONLY the
+            callout body — no HTML comment markers, the publish step adds them.
+            Exact shape:
+
+              > [!NOTE]
+              >
+              > **{Low|Medium|High} Risk**
+              >
+              > {One sentence: what the change affects and why this risk level
+              > is appropriate.}
+              >
+              > **Overview**
+              >
+              > {2-3 sentences on what the PR does at the highest level — the
+              > shape of the change, not a file list.}
+              >
+              > {Optional second paragraph: the most notable behavioral or
+              > structural detail — a rename, a new default, a migration.}
+
+            Tone: calm, specific, prose-first. No emojis, no bullet lists, no
+            "Test plan", under ~150 words. Risk level: Low for isolated,
+            reversible changes; Medium for shared infra/CLI/workflows or
+            changes to defaults; High for security, data-loss, or cross-cutting
+            changes. Write this file even when the PR is clean (say it's clean).
+
+            ## Output 2 — /tmp/review-comments.json (optional)
+
+            Inline, line-anchored findings as a JSON array. Omit the file, or
+            write `[]`, if there are no line-anchored findings. Each element:
+
+              {
+                "path": "relative/path.ext",
+                "line": 42,
+                "side": "RIGHT",
+                "body": "**{title}**\n\n_{Low|Medium|High} Severity_ · `path:line`\n\n{1-3 sentences on what's wrong and the concrete consequence}"
+              }
+
+            `line` must be a line present in the PR's current diff or GitHub
+            rejects the comment. For a multi-line span add `"start_line"` and
+            `"start_side": "RIGHT"`. Title: 4-10 words, imperative or
+            declarative, no trailing punctuation. Prefer a few high-signal
+            findings over many nits; if a finding can't be line-anchored, fold
+            it into the summary instead.
+
+            Write the two files and stop. Do not run `gh`, do not post, do not
+            edit the PR.
+          claude_args: |
+            --model claude-sonnet-4-6
+            --max-turns 40
+            --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Write"
+            --disallowedTools WebSearch,WebFetch
+      - name: Publish review
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          PR_HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        run: |
+          # The publish script is CI infrastructure that lives on main, not in the
+          # PR's own tree — a PR branch opened or last pushed before this script was
+          # added won't have it. Always run main's copy regardless of what commit
+          # the checkout step left in the working directory.
+          git fetch --depth=1 origin main
+          git show origin/main:.github/scripts/publish-review.sh > /tmp/publish-review.sh
+          bash /tmp/publish-review.sh
+
+  resolve-threads:
+    name: Resolve Threads
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # resolveReviewThread needs contents: write on top of pull-requests: write; with
+    # only contents: read the mutation returns "Resource not accessible by integration"
+    # and the thread stays open.
+    permissions:
+      contents: write
+      pull-requests: write
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.user.type != 'Bot' &&
+      !github.event.pull_request.draft
+    steps:
+      # A bot review thread is auto-resolved once GitHub marks it outdated (the commented
+      # lines changed on this push) and no human has replied. "Outdated" is the signal
+      # available without judging whether the concern itself was addressed, so non-outdated
+      # threads are left for a human. Done in plain bash rather than a model in a permission
+      # sandbox: the task is mechanical and the sandbox blocked the queries it needed to run.
+      - name: Resolve addressed bot threads
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          OWNER="${GH_REPO%/*}"
+          REPO="${GH_REPO#*/}"
+          mapfile -t IDS < <(gh api graphql -f query='
+            query($owner:String!,$repo:String!,$num:Int!){
+              repository(owner:$owner,name:$repo){
+                pullRequest(number:$num){
+                  reviewThreads(first:100){
+                    nodes{
+                      id isResolved isOutdated
+                      comments(first:50){ nodes{ author{ login } } }
+                    }
+                  }
+                }
+              }
+            }' -F owner="$OWNER" -F repo="$REPO" -F num="$PR_NUMBER" \
+            --jq '.data.repository.pullRequest.reviewThreads.nodes[]
+                  | select(.isResolved == false and .isOutdated == true)
+                  | select([.comments.nodes[].author.login]
+                      | all(test("\\[bot\\]$|^github-actions|^claude$")))
+                  | .id')
+
+          if [ "${#IDS[@]}" -eq 0 ]; then
+            echo "No addressed bot threads to resolve."
+            exit 0
+          fi
+          for id in "${IDS[@]}"; do
+            if gh api graphql -f query='
+              mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ isResolved } } }' \
+              -f id="$id" > /dev/null; then
+              echo "Resolved thread $id"
+            else
+              echo "::warning::Failed to resolve thread $id"
+            fi
+          done

@@ -1,0 +1,36 @@
+name: Enforce PR Labels
+
+on:
+  pull_request:
+    types: [opened, labeled, unlabeled, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  check-labels:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check PR labels
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const typeLabels = ['bug', 'chore', 'feature', 'documentation'];
+            const allowedLabels = [...typeLabels, 'breaking'];
+            const prLabels = context.payload.pull_request.labels.map(label => label.name);
+            const types = prLabels.filter(label => typeLabels.includes(label));
+            const unknown = prLabels.filter(label => !allowedLabels.includes(label));
+            const errors = [];
+
+            if (types.length === 0) {
+              errors.push('Add one type label: ' + typeLabels.join(', ') + '.');
+            }
+            if (types.length > 1) {
+              errors.push('Keep one type label. Remove all but one of: ' + types.join(', ') + '.');
+            }
+            if (unknown.length > 0) {
+              errors.push('Remove labels that are not allowed: ' + unknown.join(', ') + '.');
+            }
+
+            if (errors.length > 0) {
+              core.setFailed(errors.join(' '));
+            }

@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Local config and secrets
+.env
+.env.*
+!.env.example
+*.local.yaml
+
+# macOS system files
+**/.DS_Store
+
+# IDE user config
+.cursor/
+.vscode/*.local.*
+
+.claude/settings.local.json

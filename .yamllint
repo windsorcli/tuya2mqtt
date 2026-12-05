@@ -1,0 +1,9 @@
+extends: relaxed
+rules:
+  line-length: disable
+  truthy:
+    check-keys: false
+ignore: |
+  enforce-pr-labels.yaml
+  release-drafter.yaml
+  release-drafter.yml
