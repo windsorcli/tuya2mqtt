@@ -42,18 +42,24 @@ COMMAND_QUEUE_SIZE = 64
 
 @dataclass(frozen=True)
 class DpUpdate:
+    """New DP values that a device reported."""
+
     device_id: str
     dps: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
 class Availability:
+    """A change in the online state of a device."""
+
     device_id: str
     online: bool
 
 
 @dataclass(frozen=True)
 class SetDps:
+    """A command to send new DP values to a device."""
+
     dps: Mapping[str, Any]
 
 
@@ -66,6 +72,7 @@ class Backoff:
     def __init__(
         self, minimum: float = 1.0, maximum: float = 60.0, rng: random.Random | None = None
     ) -> None:
+        """Set the delay limits and the random source for the jitter."""
         if not 0 < minimum <= maximum:
             raise ValueError("backoff needs 0 < minimum <= maximum")
         self._minimum = minimum
@@ -74,11 +81,13 @@ class Backoff:
         self._attempt = 0
 
     def next(self) -> float:
+        """Return the next delay in seconds and increase the cap."""
         cap = min(self._maximum, self._minimum * 2.0 ** min(self._attempt, 32))
         self._attempt += 1
         return self._rng.uniform(self._minimum, cap)
 
     def reset(self) -> None:
+        """Set the cap back to `minimum`."""
         self._attempt = 0
 
 
@@ -94,6 +103,7 @@ class DeviceWorker:
         heartbeat_interval: float = 10.0,
         backoff: Backoff | None = None,
     ) -> None:
+        """Prepare the worker thread. Call `start` to run it."""
         self.spec = spec
         self.commands: queue.Queue[SetDps] = queue.Queue(maxsize=COMMAND_QUEUE_SIZE)
         self._client_factory = client_factory
@@ -104,6 +114,7 @@ class DeviceWorker:
         self._thread = threading.Thread(target=self._run, name=f"device-{spec.id}", daemon=True)
 
     def start(self) -> None:
+        """Start the worker thread."""
         self._thread.start()
 
     def stop(self, timeout: float | None = None) -> bool:
@@ -114,6 +125,7 @@ class DeviceWorker:
         return not self._thread.is_alive()
 
     def submit(self, dps: Mapping[str, Any]) -> None:
+        """Queue new DP values. Raise `queue.Full` when the queue is full."""
         self.commands.put_nowait(SetDps(MappingProxyType(dict(dps))))
 
     def _run(self) -> None:
