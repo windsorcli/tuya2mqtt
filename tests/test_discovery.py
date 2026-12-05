@@ -4,6 +4,7 @@ import pytest
 
 from tuya2mqtt import discovery, profiles
 from tuya2mqtt.discovery import Device, Settings
+from tuya2mqtt.topics import Topics
 
 SETTINGS = Settings(bridge_version="1.2.3")
 DEVICE = Device("bf1234", "Plug")
@@ -90,3 +91,47 @@ def test_light_brightness_scale_uses_display_maximum() -> None:
     msgs = discovery.device_messages(SETTINGS, DEVICE, profile)
     light = next(m for m in msgs if "/light/" in m.topic)
     assert json.loads(light.payload)["brightness_scale"] == 100
+
+
+def test_topic_strings() -> None:
+    settings = Settings(base_topic="t2m", discovery_topic="ha/x")
+    msgs = {m.topic: m for m in discovery.device_messages(settings, DEVICE, _profile())}
+    diag = json.loads(msgs["ha/x/sensor/t2m/bf1234_diag_ip/config"].payload)
+    assert diag["state_topic"] == "t2m/bridge/devices"
+    assert diag["availability"] == [{"topic": "t2m/bridge/state"}]
+    bridge = {m.topic: json.loads(m.payload) for m in discovery.bridge_messages(settings)}
+    assert bridge["ha/x/binary_sensor/t2m/bridge_state/config"]["state_topic"] == (
+        "t2m/bridge/state"
+    )
+    assert bridge["ha/x/sensor/t2m/bridge_devices_connected/config"]["state_topic"] == (
+        "t2m/bridge/devices"
+    )
+    assert bridge["ha/x/sensor/t2m/bridge_version/config"]["state_topic"] == "t2m/bridge/info"
+    removed = {m.topic for m in discovery.removal_messages(settings, DEVICE, _profile())}
+    assert "ha/x/switch/t2m/bf1234_power/config" in removed
+    assert "ha/x/sensor/t2m/bf1234_diag_last_seen/config" in removed
+
+
+def test_settings_topics_match_settings() -> None:
+    topics = Settings(base_topic="t2m", discovery_topic="ha").topics
+    assert topics == Topics(base="t2m", discovery_prefix="ha")
+
+
+def test_light_topics() -> None:
+    doc = profiles.parse_profile(
+        "name: t\nproduct_ids: [p1]\nentities:\n"
+        "  - entity: light\n    name: Lamp\n    dps:\n"
+        "      - {id: 1, name: switch, type: boolean}\n"
+        "      - id: 2\n        name: brightness\n        type: integer\n"
+        "        range: {min: 0, max: 1000}\n",
+        "test",
+    )
+    profile = profiles.build_profile(doc, {}, "user:product")
+    msgs = discovery.device_messages(SETTINGS, DEVICE, profile)
+    light = next(m for m in msgs if "/light/" in m.topic)
+    assert light.topic == "homeassistant/light/tuya2mqtt/bf1234_lamp/config"
+    payload = json.loads(light.payload)
+    assert payload["state_topic"] == "tuya2mqtt/bf1234/lamp_switch/state"
+    assert payload["command_topic"] == "tuya2mqtt/bf1234/lamp_switch/set"
+    assert payload["brightness_state_topic"] == "tuya2mqtt/bf1234/lamp_brightness/state"
+    assert payload["brightness_command_topic"] == "tuya2mqtt/bf1234/lamp_brightness/set"
