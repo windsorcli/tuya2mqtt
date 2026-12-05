@@ -75,3 +75,18 @@ def test_bad_base_topic(base: str) -> None:
 def test_bad_device_id() -> None:
     with pytest.raises(ValueError, match="device_id"):
         Device("a/b", "x")
+
+
+def test_light_brightness_scale_uses_display_maximum() -> None:
+    doc = profiles.parse_profile(
+        "name: t\nproduct_ids: [p1]\nentities:\n"
+        "  - entity: light\n    name: Lamp\n    dps:\n"
+        "      - {id: 1, name: switch, type: boolean}\n"
+        "      - id: 2\n        name: brightness\n        type: integer\n"
+        "        range: {min: 0, max: 1000}\n        mapping: [{scale: 10}]\n",
+        "test",
+    )
+    profile = profiles.build_profile(doc, {}, "user:product")
+    msgs = discovery.device_messages(SETTINGS, DEVICE, profile)
+    light = next(m for m in msgs if "/light/" in m.topic)
+    assert json.loads(light.payload)["brightness_scale"] == 100

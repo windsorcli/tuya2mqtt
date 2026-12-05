@@ -191,10 +191,11 @@ def _light_payload(settings: Settings, device: Device, light: Light) -> dict[str
         "origin": _origin(settings),
         **_availability(settings, device),
     }
-    if light.brightness is not None and light.brightness.maximum is not None:
+    top = light.brightness.display_maximum if light.brightness else None
+    if light.brightness is not None and top is not None:
         payload["brightness_state_topic"] = state_topic(base, dev, light.brightness.key)
         payload["brightness_command_topic"] = command_topic(base, dev, light.brightness.key)
-        payload["brightness_scale"] = light.brightness.maximum
+        payload["brightness_scale"] = max(1, int(top))
     return payload
 
 
