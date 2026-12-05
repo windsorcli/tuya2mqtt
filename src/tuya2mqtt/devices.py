@@ -60,6 +60,7 @@ class DeviceError(Exception):
     """
 
     def __init__(self, code: str, message: str) -> None:
+        """Store the error code and the message."""
         super().__init__(message)
         self.code = code
 
@@ -288,6 +289,7 @@ class TinyTuyaClient:
         connect_timeout: float = 5.0,
         poll_timeout: float = 0.5,
     ) -> None:
+        """Store the connection settings. Call `connect` to open the socket."""
         self._spec = spec
         self._port = port
         self._connect_timeout = connect_timeout
@@ -295,9 +297,11 @@ class TinyTuyaClient:
         self._device: Any = None
 
     def __repr__(self) -> str:
+        """Return the device ID and IP address, without the local key."""
         return f"TinyTuyaClient(id={self._spec.id!r}, ip={self._spec.ip!r})"
 
     def connect(self) -> dict[str, Any]:
+        """Open the socket and return the current DPs."""
         self.close()
         try:
             device = tinytuya.Device(
@@ -320,15 +324,19 @@ class TinyTuyaClient:
         return _dps(result) or {}
 
     def receive(self) -> dict[str, Any] | None:
+        """Wait up to the poll timeout. Return the changed DPs, or None."""
         return _dps(self._call(self._require().receive))
 
     def set_dps(self, dps: Mapping[str, Any]) -> None:
+        """Send new DP values without waiting for an answer."""
         self._call(self._require().set_multiple_values, dict(dps), nowait=True)
 
     def heartbeat(self) -> None:
+        """Send a heartbeat without waiting for an answer."""
         self._call(self._require().heartbeat, nowait=True)
 
     def close(self) -> None:
+        """Close the socket if it is open."""
         device, self._device = self._device, None
         if device is not None:
             device.close()
