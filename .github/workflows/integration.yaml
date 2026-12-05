@@ -1,0 +1,54 @@
+name: Integration
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  broker:
+    name: Broker (${{ matrix.broker }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        broker:
+          - mosquitto
+          - emqx
+    env:
+      TUYA2MQTT_INTEGRATION_BROKER: ${{ matrix.broker }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.13
+      - run: uv sync --frozen
+      - name: Write the test certificates and credentials
+        run: |
+          echo "TUYA2MQTT_INTEGRATION_DIR=$RUNNER_TEMP/broker" >>"$GITHUB_ENV"
+          TUYA2MQTT_INTEGRATION_DIR="$RUNNER_TEMP/broker" tests/integration/setup.sh
+      - name: Start the broker
+        run: docker compose -f tests/integration/compose.yaml --profile "$TUYA2MQTT_INTEGRATION_BROKER" up -d --wait
+      - name: Run the integration tests
+        run: uv run --no-sync pytest tests/integration -v
+      - name: Show the broker logs
+        if: failure()
+        run: docker compose -f tests/integration/compose.yaml --profile "$TUYA2MQTT_INTEGRATION_BROKER" logs
+      - name: Stop the broker
+        if: always()
+        run: docker compose -f tests/integration/compose.yaml --profile "$TUYA2MQTT_INTEGRATION_BROKER" down -v

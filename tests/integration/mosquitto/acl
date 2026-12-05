@@ -1,0 +1,8 @@
+user tuya2mqtt
+topic write tuya2mqtt/#
+topic read tuya2mqtt/+/+/set
+topic write homeassistant/+/tuya2mqtt/+/config
+topic read homeassistant/status
+
+user observer
+topic readwrite #
