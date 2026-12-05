@@ -44,6 +44,8 @@ from typing import Any, Protocol, runtime_checkable
 
 import tinytuya
 
+from tuya2mqtt.profiles import DEVICE_ID_RE
+
 log = logging.getLogger(__name__)
 
 # tinytuya logs local keys and uses a fixed GCM IV when its logger is at DEBUG.
@@ -56,7 +58,6 @@ MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_DEVICES = 1024
 MAX_MAPPING_DPS = 255
 
-_ID_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _KEY_RE = re.compile(r"[\x21-\x7e]{16}")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _DP_RE = re.compile(r"[0-9]{1,3}")
@@ -141,7 +142,7 @@ def _parse_item(index: int, item: object, min_version: str) -> DeviceSpec | None
     if not isinstance(item, dict):
         raise DeviceListError(f"device list item {index} is not an object")
     device_id = item.get("id")
-    if not isinstance(device_id, str) or not _ID_RE.fullmatch(device_id):
+    if not isinstance(device_id, str) or not DEVICE_ID_RE.fullmatch(device_id):
         raise DeviceListError(f"device list item {index} has no valid id")
     name = _name(item.get("name"), device_id)
 
@@ -177,10 +178,7 @@ def _parse_item(index: int, item: object, min_version: str) -> DeviceSpec | None
             version,
             extra={"event": "device_weak_protocol", "device_id": device_id, "version": version},
         )
-    mapping = _mapping(item.get("mapping"))
-    if mapping is None:
-        skip("mapping is not an object of DP objects")
-        return None
+    mapping = _mapping(item.get("mapping"), device_id, name)
     return DeviceSpec(
         id=device_id,
         name=name,
@@ -256,17 +254,27 @@ def _token(value: object) -> str | None:
     return None
 
 
-def _mapping(value: object) -> Mapping[str, Mapping[str, Any]] | None:
+def _mapping(value: object, device_id: str, name: str) -> Mapping[str, Mapping[str, Any]]:
     if value is None:
         return MappingProxyType({})
-    if not isinstance(value, dict) or len(value) > MAX_MAPPING_DPS:
-        return None
     result: dict[str, Mapping[str, Any]] = {}
-    for dp, description in value.items():
-        if not _DP_RE.fullmatch(dp) or not isinstance(description, dict):
-            return None
-        result[dp] = MappingProxyType(description)
-    return MappingProxyType(result)
+    problem = f"it is not an object with at most {MAX_MAPPING_DPS} DPs"
+    if isinstance(value, dict) and len(value) <= MAX_MAPPING_DPS:
+        for dp, description in value.items():
+            if not _DP_RE.fullmatch(dp) or not isinstance(description, dict):
+                problem = f"DP {dp!r} is not a number with an object value"
+                break
+            result[dp] = MappingProxyType(description)
+        else:
+            return MappingProxyType(result)
+    log.error(
+        "Device %s (%s) has an invalid mapping (%s); use no mapping",
+        device_id,
+        name,
+        problem,
+        extra={"event": "device_mapping_invalid", "device_id": device_id, "device_name": name},
+    )
+    return MappingProxyType({})
 
 
 class DeviceClient(Protocol):
