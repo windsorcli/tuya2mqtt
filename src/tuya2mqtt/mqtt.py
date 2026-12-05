@@ -146,8 +146,9 @@ class Bridge:
 
     `run()` connects, and connects again with backoff until `stop()`. The publish
     methods queue a retained message and return at once. The queue keeps the last
-    payload of each topic, and sends it when the session is up. Call them from the
-    event loop thread only.
+    payload of each topic, and sends it when the session is up. After each connect the
+    bridge publishes the last payload of every topic again, because a broker restart
+    can lose retained messages. Call the methods from the event loop thread only.
     """
 
     def __init__(
@@ -157,6 +158,7 @@ class Bridge:
         *,
         homeassistant: bool = False,
         on_homeassistant_online: Callable[[], None] | None = None,
+        on_connection: Callable[[bool], None] | None = None,
         backoff: Backoff | None = None,
     ) -> None:
         """Make a bridge. `run()` connects it."""
@@ -164,8 +166,10 @@ class Bridge:
         self._topics = topics
         self._homeassistant = homeassistant
         self._on_homeassistant_online = on_homeassistant_online
+        self._on_connection = on_connection
         self._backoff = backoff or Backoff()
         self._outbox: dict[str, bytes] = {}
+        self._retained: dict[str, bytes] = {}
         self._outbox_ready = asyncio.Event()
         self._commands: asyncio.Queue[Command] = asyncio.Queue(COMMAND_QUEUE_SIZE)
         self._connected = asyncio.Event()
@@ -205,6 +209,10 @@ class Bridge:
         """Queue a retained discovery message. An empty payload removes the entity."""
         self._queue(self._topics.discovery(component, device_id, key), payload)
 
+    def publish(self, topic: str, payload: str) -> None:
+        """Queue a retained message on a topic that the caller built from `topics`."""
+        self._queue(topic, payload)
+
     async def commands(self) -> AsyncIterator[Command]:
         """Yield each valid `set` message. The iterator does not end."""
         while True:
@@ -230,9 +238,25 @@ class Bridge:
                     await self._stopping.wait()
 
     def _queue(self, topic: str, payload: str) -> None:
+        data = payload.encode("utf-8")
         self._outbox.pop(topic, None)
-        self._outbox[topic] = payload.encode("utf-8")
+        self._outbox[topic] = data
+        if data:
+            self._retained[topic] = data
+        else:
+            self._retained.pop(topic, None)
         self._outbox_ready.set()
+
+    def _replay(self) -> None:
+        """Queue the last payload of each topic, so a broker that lost them gets them back."""
+        for topic, data in self._retained.items():
+            self._outbox.setdefault(topic, data)
+        if self._outbox:
+            self._outbox_ready.set()
+
+    def _notify(self, connected: bool) -> None:
+        if self._on_connection is not None:
+            self._on_connection(connected)
 
     def _client_args(self) -> dict[str, Any]:
         """Read the credential files again and return the arguments of the client."""
@@ -272,7 +296,9 @@ class Bridge:
             await client.subscribe(self._topics.set_filter, options=no_retained)
             if self._homeassistant:
                 await client.subscribe(self._topics.status_topic, qos=QOS)
+            self._replay()
             self._connected.set()
+            self._notify(True)
             self._backoff.reset()
             log.info(
                 "MQTT connected to %s:%d",
@@ -284,6 +310,7 @@ class Bridge:
                 stopped = await self._serve(client)
             finally:
                 self._connected.clear()
+                self._notify(False)
             if stopped:
                 await self._shutdown(client)
 

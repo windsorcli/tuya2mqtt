@@ -318,3 +318,34 @@ def test_commands_are_validated(tmp_path: Path, caplog: pytest.LogCaptureFixture
     assert received == [Command("d", "k", "ON"), Command("d", "k2", "21.5")]
     assert online == [True]
     assert caplog.text.count("dropped a set message") == 3
+
+
+def test_each_connect_publishes_every_retained_topic_again(tmp_path: Path) -> None:
+    events: list[bool] = []
+
+    async def scenario() -> list[FakeClient]:
+        bridge = Bridge(
+            settings(tmp_path), Topics(), on_connection=events.append, backoff=NoBackoff()
+        )
+        bridge.publish_state("d", "k", "1")
+        bridge.publish("tuya2mqtt/custom", "x")
+        bridge.publish_discovery("sensor", "d", "gone", "old")
+        bridge.publish_discovery("sensor", "d", "gone", "")
+        task = asyncio.create_task(bridge.run())
+        await bridge.wait_connected()
+        first = FakeClient.instances[0]
+        await until(lambda: len(first.published) >= 4)
+        await first.inbox.put(None)
+        await until(lambda: len(FakeClient.instances) == 2 and bridge.connected)
+        second = FakeClient.instances[1]
+        await until(lambda: len(second.published) >= 3)
+        bridge.stop()
+        await task
+        return FakeClient.instances
+
+    first, second = run(scenario())
+    replayed = {t: p for t, p, _, _ in second.published}
+    assert replayed["tuya2mqtt/d/k/state"] == b"1"
+    assert replayed["tuya2mqtt/custom"] == b"x"
+    assert "homeassistant/sensor/tuya2mqtt/d_gone/config" not in replayed
+    assert events == [True, False, True, False]
