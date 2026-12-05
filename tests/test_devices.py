@@ -81,8 +81,6 @@ def test_name_falls_back_to_the_id() -> None:
         ({"key": None}, "key is not"),
         ({"version": "3.6"}, "version is not"),
         ({"version": True}, "version is not"),
-        ({"mapping": []}, "mapping is not"),
-        ({"mapping": {"x": {}}}, "mapping is not"),
     ],
 )
 def test_load_skips_a_device_that_is_not_usable(
@@ -94,6 +92,23 @@ def test_load_skips_a_device_that_is_not_usable(
     assert record.device_id == DEVICE_ID  # type: ignore[attr-defined]
     assert record.device_name == "Desk lamp"  # type: ignore[attr-defined]
     assert reason in record.getMessage()
+
+
+@pytest.mark.parametrize("mapping", [[], {"x": {}}, {"1": "a"}])
+def test_a_bad_mapping_keeps_the_device_with_an_empty_mapping(
+    caplog: pytest.LogCaptureFixture, mapping: object
+) -> None:
+    caplog.set_level(logging.ERROR, "tuya2mqtt.devices")
+    (spec,) = load(item(mapping=mapping))
+    assert spec.id == DEVICE_ID
+    assert dict(spec.mapping) == {}
+    (record,) = [r for r in caplog.records if getattr(r, "event", None) == "device_mapping_invalid"]
+    assert record.device_id == DEVICE_ID  # type: ignore[attr-defined]
+
+
+def test_load_rejects_an_id_with_a_dot() -> None:
+    with pytest.raises(DeviceListError, match="no valid id"):
+        load(item(id="fake.device"))
 
 
 def test_min_version_skips_older_devices(caplog: pytest.LogCaptureFixture) -> None:
