@@ -1,0 +1,34 @@
+name: tuya2mqtt-integration
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9
+    profiles: [mosquitto]
+    command: [mosquitto, -c, /config/mosquitto.conf]
+    ports:
+      - 127.0.0.1:1883:1883
+      - 127.0.0.1:8883:8883
+      - 127.0.0.1:8884:8884
+      - 127.0.0.1:9001:9001
+    volumes:
+      - ./mosquitto:/config:ro
+      - ${TUYA2MQTT_INTEGRATION_DIR:?}:/work:ro
+
+  emqx:
+    image: emqx/emqx:5.10.5@sha256:9f6d5d45591f2b9fe892833e87c8a589a23ac2518cd1e9b22fee5023e0560bad
+    profiles: [emqx]
+    ports:
+      - 127.0.0.1:1883:1883
+      - 127.0.0.1:1884:1884
+      - 127.0.0.1:8083:8083
+      - 127.0.0.1:8883:8883
+      - 127.0.0.1:8884:8884
+    volumes:
+      - ./emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./emqx/acl.conf:/config/acl.conf:ro
+      - ${TUYA2MQTT_INTEGRATION_DIR:?}:/work:ro
+    healthcheck:
+      test: [CMD, /opt/emqx/bin/emqx, ctl, status]
+      interval: 5s
+      timeout: 10s
+      retries: 24
