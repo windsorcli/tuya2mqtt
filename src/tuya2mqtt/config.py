@@ -192,11 +192,10 @@ def _optional[T](
 
 
 def _version(value: object, where: str) -> str:
-    # An unquoted `3.3` in YAML is a float, so accept a float that reads as a version.
-    text = repr(value) if isinstance(value, float) else value
-    if not isinstance(text, str) or text not in VERSIONS:
-        raise ConfigError(f"{where} must be one of {', '.join(VERSIONS)}")
-    return text
+    choices = ", ".join(f'"{v}"' for v in VERSIONS)
+    if not isinstance(value, str) or value not in VERSIONS:
+        raise ConfigError(f"{where} must be a quoted string, one of {choices}")
+    return value
 
 
 def _topic(value: object, where: str) -> str:

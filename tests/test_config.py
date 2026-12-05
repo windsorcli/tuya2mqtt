@@ -53,7 +53,7 @@ homeassistant:
   status_topic: ha/status
 devices_file: /data/devices.json
 profiles_dir: /data/profiles
-min_version: 3.4
+min_version: "3.4"
 log_level: debug
 """
     )
@@ -102,7 +102,8 @@ def test_large_file_is_rejected(tmp_path: Path) -> None:
         (MINIMAL + "metrics: {enabled: 'yes'}\n", "metrics.enabled must be true or false"),
         (MINIMAL + "metrics: {port: 70000}\n", "metrics.port must be an integer"),
         (MINIMAL + "metrics: {port: true}\n", "metrics.port must be an integer"),
-        (MINIMAL + "min_version: 3.6\n", "min_version must be one of"),
+        (MINIMAL + 'min_version: "3.6"\n', "min_version must be a quoted string"),
+        (MINIMAL + "min_version: 3.4\n", "min_version must be a quoted string"),
         (MINIMAL + "log_level: trace\n", "log_level must be one of"),
         (MINIMAL + "base_topic: a/b\n", "base_topic must be"),
         (MINIMAL + "homeassistant: {status_topic: 'ha/#'}\n", "status_topic must be a topic"),
