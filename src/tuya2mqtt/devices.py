@@ -258,17 +258,20 @@ def _mapping(value: object, device_id: str, name: str) -> Mapping[str, Mapping[s
     if value is None:
         return MappingProxyType({})
     result: dict[str, Mapping[str, Any]] = {}
+    problem = f"it is not an object with at most {MAX_MAPPING_DPS} DPs"
     if isinstance(value, dict) and len(value) <= MAX_MAPPING_DPS:
         for dp, description in value.items():
             if not _DP_RE.fullmatch(dp) or not isinstance(description, dict):
+                problem = f"DP {dp!r} is not a number with an object value"
                 break
             result[dp] = MappingProxyType(description)
         else:
             return MappingProxyType(result)
     log.error(
-        "Device %s (%s) has a mapping that is not an object of DP objects; use no mapping",
+        "Device %s (%s) has an invalid mapping (%s); use no mapping",
         device_id,
         name,
+        problem,
         extra={"event": "device_mapping_invalid", "device_id": device_id, "device_name": name},
     )
     return MappingProxyType({})
