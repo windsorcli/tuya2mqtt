@@ -66,6 +66,7 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
       - name: Verify signature and attestations
+        timeout-minutes: 5
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
