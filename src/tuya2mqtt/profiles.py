@@ -53,7 +53,7 @@ _BOUND: Final = 10**12
 
 DEVICE_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KEY_RE: Final = re.compile(r"[a-z0-9_]{1,64}")
-_CLASS_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_CLASS_RE: Final = re.compile(r"[a-z_][a-z0-9_]{0,31}")
 _NUMBER_RE: Final = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,15})?")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -1019,7 +1019,7 @@ def build_profile(
     entities: list[Entity] = []
     lights: list[Light] = []
     for spec in doc.entities:
-        if reported and all(d.optional and d.dp not in reported for d in spec.dps):
+        if reported and spec.dps and all(d.optional and d.dp not in reported for d in spec.dps):
             continue
         if spec.entity not in _SUPPORTED:
             log.warning("profile entity skipped: unsupported type %s", spec.entity)
