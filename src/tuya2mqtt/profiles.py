@@ -53,7 +53,7 @@ _BOUND: Final = 10**12
 
 DEVICE_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KEY_RE: Final = re.compile(r"[a-z0-9_]{1,64}")
-_CLASS_RE: Final = re.compile(r"[a-z_]{1,32}")
+_CLASS_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _NUMBER_RE: Final = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,15})?")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -527,7 +527,7 @@ def _bool(value: object, where: str) -> bool:
 def _word(value: object, where: str) -> str:
     text = _text(value, where)
     if not _CLASS_RE.fullmatch(text):
-        raise ProfileError(f"{where} must use lowercase letters and underscores")
+        raise ProfileError(f"{where} must use lowercase letters, digits, and underscores")
     return text
 
 
@@ -1005,12 +1005,22 @@ def _light_level(
     return entity if entity is not None and entity.writable else None
 
 
-def build_profile(doc: ProfileDoc, mapping: Mapping[int, MappingDp], source: str) -> Profile:
-    """Make a profile from a profile file. Skip each entity that the bridge cannot support."""
+def build_profile(
+    doc: ProfileDoc,
+    mapping: Mapping[int, MappingDp],
+    source: str,
+    reported: Mapping[int, object] | None = None,
+) -> Profile:
+    """Make a profile from a profile file. Skip each entity that the bridge cannot support.
+
+    If `reported` is not empty, skip each entity whose DPs are all optional and not reported.
+    """
     keys = _Keys()
     entities: list[Entity] = []
     lights: list[Light] = []
     for spec in doc.entities:
+        if reported and all(d.optional and d.dp not in reported for d in spec.dps):
+            continue
         if spec.entity not in _SUPPORTED:
             log.warning("profile entity skipped: unsupported type %s", spec.entity)
             continue
@@ -1082,14 +1092,14 @@ def select_profile(
     ]
     for source, docs in candidates:
         for doc in docs[:1]:
-            profile = build_profile(doc, parsed, source)
+            profile = build_profile(doc, parsed, source, reported)
             if profile.entities:
                 return profile
     from_mapping = profile_from_mapping(parsed)
     if from_mapping is not None:
         return from_mapping
     for doc in _first(catalog.builtin, category or "", "categories")[:1]:
-        profile = build_profile(doc, parsed, "builtin")
+        profile = build_profile(doc, parsed, "builtin", reported)
         if profile.entities:
             return profile
     return fallback_profile(reported or {})

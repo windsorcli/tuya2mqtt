@@ -291,3 +291,48 @@ def test_missing_license_is_logged(tmp_path: Path, caplog: pytest.LogCaptureFixt
     with caplog.at_level("WARNING", logger="tuya2mqtt.profiles"):
         profiles.load_catalog(vendored_dir=tmp_path)
     assert "no LICENSE.md" in caplog.text
+
+
+def _builtin() -> Catalog:
+    return Catalog(builtin=profiles.load_builtin().docs)
+
+
+def test_power_strip_category_gets_two_outlets() -> None:
+    reported = {1: False, 2: True, 9: 0, 10: 0}
+    profile = profiles.select_profile(_builtin(), device_id="d", category="pc", reported=reported)
+    assert profile.source == "builtin"
+    assert [(e.dp, e.component, e.writable) for e in profile.entities] == [
+        (1, Component.SWITCH, True),
+        (2, Component.SWITCH, True),
+    ]
+    assert len({e.key for e in profile.entities}) == 2
+
+
+def test_absent_optional_outlet_is_not_built() -> None:
+    profile = profiles.select_profile(
+        _builtin(), device_id="d", category="pc", reported={1: True, 9: 0}
+    )
+    assert [e.dp for e in profile.entities] == [1]
+
+
+def test_socket_gets_second_outlet_only_when_reported() -> None:
+    one = {1: True, 18: 0, 19: 0, 20: 1209}
+    two = {**one, 2: False}
+    single = profiles.select_profile(_builtin(), device_id="d", category="cz", reported=one)
+    double = profiles.select_profile(_builtin(), device_id="d", category="cz", reported=two)
+    assert 2 not in {e.dp for e in single.entities}
+    assert {1, 2, 18, 19, 20} <= {e.dp for e in double.entities}
+
+
+def test_air_quality_category_gets_sensors() -> None:
+    reported = {2: 257, 3: 423, 4: 524, 6: 1, 7: 8, 8: 7, 102: True, 103: "level_2"}
+    profile = profiles.select_profile(
+        _builtin(), device_id="d", category="hjjcy", reported=reported
+    )
+    assert profile.source == "builtin"
+    by_dp = {e.dp: e for e in profile.entities}
+    assert set(by_dp) == {2, 3, 4, 6, 7, 8}
+    assert all(e.enabled_by_default and not e.writable for e in profile.entities)
+    assert by_dp[2].format(257) == "25.7"
+    assert by_dp[3].format(423) == "42.3"
+    assert by_dp[4].format(524) == "524"

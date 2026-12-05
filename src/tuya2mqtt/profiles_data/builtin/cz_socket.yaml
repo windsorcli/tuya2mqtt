@@ -7,6 +7,13 @@ entities:
       - id: 1
         name: switch
         type: boolean
+  - entity: switch
+    name: Switch 2
+    dps:
+      - id: 2
+        name: switch
+        type: boolean
+        optional: true
   - entity: sensor
     name: Current
     class: current

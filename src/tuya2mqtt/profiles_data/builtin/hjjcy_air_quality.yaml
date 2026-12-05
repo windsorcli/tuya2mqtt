@@ -1,0 +1,63 @@
+name: Air quality monitor
+categories: [hjjcy]
+entities:
+  - entity: sensor
+    name: Temperature
+    class: temperature
+    dps:
+      - id: 2
+        name: sensor
+        type: integer
+        class: measurement
+        unit: C
+        mapping:
+          - scale: 10
+  - entity: sensor
+    name: Humidity
+    class: humidity
+    dps:
+      - id: 3
+        name: sensor
+        type: integer
+        class: measurement
+        unit: "%"
+        mapping:
+          - scale: 10
+  - entity: sensor
+    name: Carbon dioxide
+    class: carbon_dioxide
+    dps:
+      - id: 4
+        name: sensor
+        type: integer
+        class: measurement
+        unit: ppm
+  - entity: sensor
+    name: VOC
+    class: volatile_organic_compounds
+    dps:
+      - id: 6
+        name: sensor
+        type: integer
+        class: measurement
+        unit: mg/m³
+        mapping:
+          - scale: 100
+  - entity: sensor
+    name: PM2.5
+    class: pm25
+    dps:
+      - id: 7
+        name: sensor
+        type: integer
+        class: measurement
+        unit: µg/m³
+  - entity: sensor
+    name: PM10
+    class: pm10
+    dps:
+      - id: 8
+        name: sensor
+        type: integer
+        class: measurement
+        unit: µg/m³
