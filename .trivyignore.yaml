@@ -1,0 +1,6 @@
+vulnerabilities:
+  # OpenSSL QUIC code is unused by Python; the distroless base lacks the Debian fix.
+  - id: CVE-2026-107494
+    expired_at: 2027-01-05
+  - id: CVE-2026-124709
+    expired_at: 2027-01-05

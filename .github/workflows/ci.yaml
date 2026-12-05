@@ -124,4 +124,5 @@ jobs:
           image-ref: tuya2mqtt:scan
           severity: HIGH,CRITICAL
           ignore-unfixed: true
+          trivyignores: .trivyignore.yaml
           exit-code: '1'
