@@ -1,5 +1,0 @@
--c requirements.txt
-hypothesis
-mypy
-pytest
-ruff

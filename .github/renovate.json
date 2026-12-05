@@ -55,18 +55,13 @@
     {
       "description": "Group Python lock file updates",
       "matchManagers": [
-        "pip-compile"
+        "pep621"
       ],
-      "groupName": "python lock files",
+      "groupName": "python dependencies",
       "labels": [
         "chore"
       ]
     }
   ],
-  "platformAutomerge": true,
-  "pip-compile": {
-    "managerFilePatterns": [
-      "/(^|/)requirements.*\\.in$/"
-    ]
-  }
+  "platformAutomerge": true
 }
