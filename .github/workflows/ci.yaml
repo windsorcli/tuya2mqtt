@@ -75,11 +75,12 @@ jobs:
           version: 0.13.13
       - run: uv lock --check
       - run: uv sync --frozen
-      - name: Run tests in an empty network namespace
+      - name: Run tests in a network namespace with only loopback
         env:
           TUYA2MQTT_NETWORK_BLOCKED: '1'
         run: |
-          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+          sudo unshare --net -- sh -c 'ip link set lo up && exec "$@"' sh \
+            setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
             env HOME="$HOME" TUYA2MQTT_NETWORK_BLOCKED=1 .venv/bin/pytest
 
   audit:
