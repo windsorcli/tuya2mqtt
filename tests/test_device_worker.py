@@ -155,6 +155,18 @@ def test_worker_drops_commands_while_offline(caplog: pytest.LogCaptureFixture) -
     assert "device_commands_dropped" in [getattr(r, "event", None) for r in caplog.records]
 
 
+def test_commands_dropped_at_stop_log_at_debug(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "tuya2mqtt.device_worker")
+    worker = DeviceWorker(SPEC, FakeClientFactory(connect_failures=1000), Events())
+    worker.submit({"1": True})
+    worker.stop()
+    worker._drop_commands()
+    (record,) = [
+        r for r in caplog.records if getattr(r, "event", None) == "device_commands_dropped"
+    ]
+    assert record.levelno == logging.DEBUG
+
+
 def test_submit_raises_when_the_queue_is_full() -> None:
     worker = DeviceWorker(SPEC, FakeClientFactory(), Events())
     for _ in range(COMMAND_QUEUE_SIZE):

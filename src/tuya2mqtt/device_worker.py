@@ -176,7 +176,10 @@ class DeviceWorker:
                 break
             dropped += 1
         if dropped:
-            log.warning(
+            # A drop at stop is expected, so only a drop while offline is a warning.
+            level = logging.DEBUG if self._stop.is_set() else logging.WARNING
+            log.log(
+                level,
                 "Dropped %d commands while the device was offline",
                 dropped,
                 extra={"event": "device_commands_dropped", "device_id": self.spec.id},
