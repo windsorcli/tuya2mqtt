@@ -1,10 +1,11 @@
 """Prometheus metrics and the `GET /metrics` listener.
 
 The event loop updates the registry, and the listener thread reads it. A label holds a
-device ID, a device name, a version, or a command result. It never holds a secret, a
-local key, or an IP address.
+device ID, a device name, a version, a command result, or a connect error code. It never
+holds a secret, a local key, or an IP address.
 """
 
+import re
 import threading
 from collections.abc import Iterator
 from http import HTTPStatus
@@ -21,7 +22,13 @@ _HELP: Final = {
     "tuya2mqtt_device_reconnects_total": ("counter", "Connects to the device after the first."),
     "tuya2mqtt_commands_total": ("counter", "Set messages for the device, by result."),
     "tuya2mqtt_dp_updates_total": ("counter", "DP updates from the device."),
+    "tuya2mqtt_device_connect_failures_total": (
+        "counter",
+        "Failed connects to the device, by error code.",
+    ),
 }
+
+_CODE: Final = re.compile(r"[0-9]{1,4}|exception")
 
 type Labels = tuple[tuple[str, str], ...]
 
@@ -79,6 +86,13 @@ class Registry:
     def count_dp_update(self, device_id: str) -> None:
         """Count one DP update of a device."""
         self._inc("tuya2mqtt_dp_updates_total", self._device(device_id))
+
+    def count_connect_failure(self, device_id: str, code: str) -> None:
+        """Count one failed connect of a device. An unknown code is counted as `other`."""
+        label = code if _CODE.fullmatch(code) else "other"
+        self._inc(
+            "tuya2mqtt_device_connect_failures_total", (*self._device(device_id), ("code", label))
+        )
 
     def count_command(self, device_id: str, result: str) -> None:
         """Count one set message of a device with its result."""

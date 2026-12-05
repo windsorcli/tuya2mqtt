@@ -11,11 +11,11 @@ from fakes.fake_device import FakeClientFactory, FakeDeviceClient
 from test_mqtt import FakeClient, NoBackoff, fake_client, message, settings, until
 from tuya2mqtt import health
 from tuya2mqtt.config import Config, HomeAssistantSettings, MetricsSettings
-from tuya2mqtt.device_worker import Availability, Backoff
-from tuya2mqtt.devices import DeviceError, DeviceSpec
+from tuya2mqtt.device_worker import Availability, Backoff, DpUpdate
+from tuya2mqtt.devices import DeviceError, DeviceSpec, Interruptible, TinyTuyaClient, UpdatesDps
 from tuya2mqtt.mqtt import Command
-from tuya2mqtt.profiles import load_catalog
-from tuya2mqtt.runtime import COMMAND_BURST, Runtime, TokenBucket
+from tuya2mqtt.profiles import Catalog, load_catalog
+from tuya2mqtt.runtime import COMMAND_BURST, Runtime, TokenBucket, _reporting
 
 __all__ = ["fake_client"]
 
@@ -33,12 +33,13 @@ def runtime(
     tmp_path: Path,
     factory: FakeClientFactory,
     specs: tuple[DeviceSpec, ...] = (SWITCH,),
+    catalog: Catalog = CATALOG,
     **kwargs: Any,
 ) -> Runtime:
     return Runtime(
         config(tmp_path, **kwargs),
         specs,
-        CATALOG,
+        catalog,
         version="1.2.3",
         client_factory=factory,
         heartbeat_path=tmp_path / "heartbeat.json",
@@ -262,3 +263,87 @@ def test_metrics_listener_serves_only_metrics(tmp_path: Path) -> None:
     assert 'tuya2mqtt_build_info{version="1.2.3"} 1' in text
     assert "192.0.2.10" not in text
     assert KEY not in text
+
+
+POWER_PROFILE = """\
+name: Power plug
+device_ids: [plug01]
+entities:
+  - entity: sensor
+    name: Power
+    dps:
+      - id: 19
+        name: sensor
+        type: integer
+        force: true
+"""
+
+
+def test_forced_dps_are_requested_after_connect(tmp_path: Path) -> None:
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "plug.yaml").write_text(POWER_PROFILE)
+    plug = DeviceSpec("plug01", "Plug", KEY, "192.0.2.12", "3.4")
+    factory = FakeClientFactory(initial={"19": 5})
+    rt = runtime(tmp_path, factory, specs=(plug,), catalog=load_catalog(profiles))
+
+    async def body(stop: asyncio.Event) -> None:
+        await until(lambda: factory.update_requests == [["19"]])
+
+    serve(rt, body)
+
+
+def test_connect_failures_are_counted_by_code(tmp_path: Path) -> None:
+    rt = runtime(tmp_path, FakeClientFactory(connect_failures=2, connect_error="914"))
+
+    def failures(code: str) -> float:
+        return rt.registry.value(
+            "tuya2mqtt_device_connect_failures_total",
+            device_id=SWITCH.id,
+            device_name=SWITCH.name,
+            code=code,
+        )
+
+    async def body(stop: asyncio.Event) -> None:
+        await until(lambda: failures("914") == 2)
+
+    serve(rt, body)
+    rt.registry.count_connect_failure(SWITCH.id, "192.0.2.10")
+    assert failures("other") == 1
+    assert "192.0.2.10" not in rt.registry.render().decode()
+
+
+def test_a_value_of_the_wrong_type_is_logged_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    rt = runtime(tmp_path, FakeClientFactory())
+    for _ in range(3):
+        rt._on_dps(DpUpdate(SWITCH.id, {"1": "yes"}))
+    assert caplog.text.count("Dropped the value of DP 1") == 1
+    assert rt._devices[SWITCH.id].bad_dps == {(1, "switch")}
+
+
+def test_an_absent_dp_keeps_its_last_state(tmp_path: Path) -> None:
+    factory = FakeClientFactory(initial={"1": True})
+    rt = runtime(tmp_path, factory, specs=(UNKNOWN,))
+    topics = rt.bridge.topics
+
+    async def body(stop: asyncio.Event) -> FakeClient:
+        await rt.bridge.wait_connected()
+        client = FakeClient.instances[0]
+        await until(lambda: published(client, topics.state(UNKNOWN.id, "dp1")) == [b"ON"])
+        factory.incoming.put({"2": 7, "1": None})
+        await until(lambda: published(client, topics.state(UNKNOWN.id, "dp2")) == [b"7"])
+        return client
+
+    client = serve(rt, body)
+    assert set(published(client, topics.state(UNKNOWN.id, "dp1"))) == {b"ON"}
+
+
+def test_the_wrapped_client_keeps_its_optional_methods() -> None:
+    wrapped = _reporting(TinyTuyaClient(SWITCH), lambda ok: None)
+    assert isinstance(wrapped, UpdatesDps)
+    assert isinstance(wrapped, Interruptible)
+    plain = _reporting(FakeClientFactory()(SWITCH), lambda ok: None)
+    assert isinstance(plain, UpdatesDps)
+    assert not isinstance(plain, Interruptible)

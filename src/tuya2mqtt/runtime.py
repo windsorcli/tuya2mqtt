@@ -12,20 +12,32 @@ import json
 import logging
 import queue
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from tuya2mqtt import discovery, health
 from tuya2mqtt.config import Config
-from tuya2mqtt.device_worker import Availability, Backoff, DeviceWorker, DpUpdate
-from tuya2mqtt.devices import DeviceClient, DeviceSpec, TinyTuyaClient
+from tuya2mqtt.device_worker import (
+    Availability,
+    Backoff,
+    ConnectFailed,
+    DeviceWorker,
+    DpUpdate,
+)
+from tuya2mqtt.devices import (
+    DeviceClient,
+    DeviceSpec,
+    Interruptible,
+    TinyTuyaClient,
+    UpdatesDps,
+)
 from tuya2mqtt.metrics import MetricsServer, Registry
 from tuya2mqtt.mqtt import Backoff as MqttBackoff
 from tuya2mqtt.mqtt import Bridge, Command
-from tuya2mqtt.profiles import Catalog, Profile, ValidationError, select_profile
+from tuya2mqtt.profiles import Catalog, FormatError, Profile, ValidationError, select_profile
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +109,32 @@ class _ReportingClient:
         self._inner.close()
 
 
+class _UpdatingClient(_ReportingClient):
+    def update_dps(self, dps: Sequence[str]) -> None:
+        cast(UpdatesDps, self._inner).update_dps(dps)
+
+
+class _InterruptibleClient(_ReportingClient):
+    def interrupt(self) -> None:
+        cast(Interruptible, self._inner).interrupt()
+
+
+class _FullClient(_UpdatingClient, _InterruptibleClient):
+    pass
+
+
+def _reporting(inner: DeviceClient, report: Callable[[bool], None]) -> DeviceClient:
+    """Wrap `inner` and keep the optional protocols that it implements."""
+    updates, interrupts = isinstance(inner, UpdatesDps), isinstance(inner, Interruptible)
+    if updates and interrupts:
+        return _FullClient(inner, report)
+    if updates:
+        return _UpdatingClient(inner, report)
+    if interrupts:
+        return _InterruptibleClient(inner, report)
+    return _ReportingClient(inner, report)
+
+
 @dataclass
 class _Device:
     spec: DeviceSpec
@@ -109,6 +147,7 @@ class _Device:
     connects: int = 0
     pending: int = 0
     last_seen: str | None = None
+    bad_dps: set[tuple[int, str]] = field(default_factory=set)
 
 
 def _now() -> str:
@@ -200,10 +239,18 @@ class Runtime:
                 post(CommandResult(spec.id, ok))
 
         def factory(s: DeviceSpec) -> DeviceClient:
-            return _ReportingClient(self._client_factory(s), report)
+            return _reporting(self._client_factory(s), report)
 
         backoff = self._worker_backoff() if self._worker_backoff else None
-        return DeviceWorker(spec, factory, post, backoff=backoff)
+        forced = sorted(self._devices[spec.id].profile.forced_dps)
+        return DeviceWorker(
+            spec,
+            factory,
+            post,
+            backoff=backoff,
+            force_dps=[str(dp) for dp in forced],
+            on_connect_failed=post,
+        )
 
     async def _shutdown(
         self, bridge_task: asyncio.Task[None], helpers: list[asyncio.Task[None]]
@@ -338,6 +385,9 @@ class Runtime:
                     self._on_availability(event)
                 case CommandResult():
                     self._on_result(event)
+                case ConnectFailed():
+                    if event.device_id in self._devices:
+                        self.registry.count_connect_failure(event.device_id, event.code)
         except Exception:
             log.exception("Cannot handle a device event", extra={"event": "device_event_failed"})
 
@@ -350,7 +400,8 @@ class Runtime:
         self._devices_dirty = True
         changed: dict[int, object] = {}
         for key, value in event.dps.items():
-            if not key.isdigit():
+            # An absent or null DP keeps its last known state.
+            if not key.isdigit() or value is None:
                 continue
             dp = int(key)
             if dp in dev.reported or len(dev.reported) < MAX_REPORTED_DPS:
@@ -384,15 +435,18 @@ class Runtime:
         for entity in dev.profile.entities_for_dp(dp):
             try:
                 text = entity.format(value)
-            except ValueError as err:
-                log.warning(
-                    "Dropped the value of DP %d (%s): %s",
-                    dp,
-                    entity.key,
-                    err,
-                    extra={"event": "state_dropped", "device_id": dev.spec.id},
-                )
+            except FormatError as err:
+                if (dp, entity.key) not in dev.bad_dps:
+                    dev.bad_dps.add((dp, entity.key))
+                    log.warning(
+                        "Dropped the value of DP %d (%s): %s",
+                        dp,
+                        entity.key,
+                        err,
+                        extra={"event": "state_dropped", "device_id": dev.spec.id},
+                    )
                 continue
+            dev.bad_dps.discard((dp, entity.key))
             self.bridge.publish_state(dev.spec.id, entity.key, text)
 
     def _on_availability(self, event: Availability) -> None:
