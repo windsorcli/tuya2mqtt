@@ -303,3 +303,20 @@ def test_builtin_dj_color_temp_follows_reported_dps() -> None:
     )
     assert dim_only.lights[0].color_temp is None
     assert dim_only.lights[0].brightness is not None
+
+
+OPTIONAL_TEMP = LIGHT.replace(
+    "color_temp, type: integer,", "color_temp, type: integer, optional: true,"
+)
+
+
+def test_optional_color_temp_needs_a_reported_dp() -> None:
+    doc = _doc(OPTIONAL_TEMP)
+    assert profiles.build_profile(doc, {}, "t", {1: True, 2: 5}).lights[0].color_temp is None
+    assert profiles.build_profile(doc, {}, "t", {1: True, 3: 5}).lights[0].color_temp is not None
+    assert profiles.build_profile(doc, {}, "t", {}).lights[0].color_temp is not None
+
+
+def test_color_temp_with_empty_range_is_dropped() -> None:
+    flat = OPTIONAL_TEMP.replace("min: 0, max: 1000}}\n", "min: 5, max: 5}}\n")
+    assert profiles.build_profile(_doc(flat), {}, "t", {3: 5}).lights[0].color_temp is None

@@ -961,7 +961,7 @@ def _build_light(
     spec: EntitySpec,
     mapping: Mapping[int, MappingDp],
     keys: _Keys,
-    reported: Mapping[int, object] | None = None,
+    reported: Mapping[int, object] | None,
 ) -> tuple[list[Entity], Light] | None:
     by_name = {d.name: d for d in spec.dps}
     switch_dp, bright_dp = by_name.get("switch"), by_name.get("brightness")
