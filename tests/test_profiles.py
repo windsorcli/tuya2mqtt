@@ -325,13 +325,13 @@ def test_socket_gets_second_outlet_only_when_reported() -> None:
 
 
 def test_air_quality_category_gets_sensors() -> None:
-    reported = {2: 257, 3: 423, 4: 524, 6: 1, 7: 8, 8: 7, 102: True, 103: "level_2"}
+    reported = {2: 257, 3: 423, 4: 524, 5: 0, 6: 1, 7: 8, 8: 7, 9: 11, 102: True, 103: "level_2"}
     profile = profiles.select_profile(
         _builtin(), device_id="d", category="hjjcy", reported=reported
     )
     assert profile.source == "builtin"
     by_dp = {e.dp: e for e in profile.entities}
-    assert set(by_dp) == {2, 3, 4, 6, 7, 8}
+    assert set(by_dp) == {2, 3, 4, 5, 6, 7, 8, 9}
     assert all(e.enabled_by_default and not e.writable for e in profile.entities)
     assert by_dp[2].format(257) == "25.7"
     assert by_dp[3].format(423) == "42.3"

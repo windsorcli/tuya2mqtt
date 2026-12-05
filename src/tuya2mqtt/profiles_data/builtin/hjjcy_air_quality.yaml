@@ -53,11 +53,30 @@ entities:
         class: measurement
         unit: µg/m³
   - entity: sensor
-    name: PM10
-    class: pm10
+    name: PM1.0
+    class: pm1
     dps:
       - id: 8
         name: sensor
         type: integer
         class: measurement
         unit: µg/m³
+  - entity: sensor
+    name: Carbon monoxide
+    class: carbon_monoxide
+    dps:
+      - id: 5
+        name: sensor
+        type: integer
+        class: measurement
+        unit: ppm
+        optional: true
+  - entity: sensor
+    name: Pollen
+    dps:
+      - id: 9
+        name: sensor
+        type: integer
+        class: measurement
+        unit: µg/m³
+        optional: true
