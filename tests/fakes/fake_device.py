@@ -3,23 +3,31 @@
 `FakeClientFactory` is the `client_factory` of a `DeviceWorker`. It makes
 a new `FakeDeviceClient` for each connect attempt. All clients share the
 script on the factory: connect failures, initial DPs, and a queue of
-incoming DPs or errors.
+incoming DPs or errors. `connect_error` sets the code of a scripted
+connect failure.
 """
 
 import queue
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from tuya2mqtt.devices import DeviceError, DeviceSpec
 
 
 class FakeClientFactory:
-    def __init__(self, initial: dict[str, Any] | None = None, connect_failures: int = 0) -> None:
+    def __init__(
+        self,
+        initial: dict[str, Any] | None = None,
+        connect_failures: int = 0,
+        connect_error: str = "901",
+    ) -> None:
         self.initial = dict(initial or {})
         self.connect_failures = connect_failures
+        self.connect_error = connect_error
         self.incoming: queue.Queue[dict[str, Any] | Exception] = queue.Queue()
         self.sent: list[dict[str, Any]] = []
+        self.update_requests: list[list[str]] = []
         self.clients: list[FakeDeviceClient] = []
         self.connects = 0
         self.heartbeats = 0
@@ -46,7 +54,8 @@ class FakeDeviceClient:
         with self._factory.lock:
             if self._factory.connect_failures > 0:
                 self._factory.connect_failures -= 1
-                raise DeviceError("901", "tinytuya error 901: network error")
+                code = self._factory.connect_error
+                raise DeviceError(code, f"tinytuya error {code}")
             self._factory.connects += 1
         self.connected = True
         return dict(self._factory.initial)
@@ -65,6 +74,11 @@ class FakeDeviceClient:
         self._require()
         with self._factory.lock:
             self._factory.sent.append(dict(dps))
+
+    def update_dps(self, dps: Sequence[str]) -> None:
+        self._require()
+        with self._factory.lock:
+            self._factory.update_requests.append(list(dps))
 
     def heartbeat(self) -> None:
         self._require()

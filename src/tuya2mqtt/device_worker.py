@@ -17,10 +17,24 @@ Interface:
   `queue.Queue`. It raises `queue.Full` when the queue is full. The
   worker drops the commands that wait while the device is offline.
 
+Optional keywords:
+
+- `force_dps` lists DPs that a DP query does not return, for example
+  power DPs. After each connect and each `force_interval` seconds, the
+  worker asks a client that implements `UpdatesDps` to report them.
+- `on_connect_failed(ConnectFailed)` gets each failed connect attempt
+  with the error code, for example for a metric label. Code 914 is a
+  rejected session: a wrong key or version, or another client that
+  holds the one LAN session of the device. The worker logs it as
+  `device_session_rejected` with a hint.
+
+`stop()` interrupts a client that implements `Interruptible`, so a slow
+connect does not delay it.
+
 `Availability(online=True)` follows each connect, and
 `Availability(online=False)` follows each disconnect, also at stop. A
 connect after the first is a reconnect. The first `DpUpdate` after a
-connect has all the DPs that the device reported.
+connect has only the DPs that the device reported.
 """
 
 import logging
@@ -28,12 +42,12 @@ import queue
 import random
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
-from tuya2mqtt.devices import DeviceClient, DeviceError, DeviceSpec
+from tuya2mqtt.devices import DeviceClient, DeviceError, DeviceSpec, Interruptible, UpdatesDps
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +77,17 @@ class SetDps:
     dps: Mapping[str, Any]
 
 
+@dataclass(frozen=True)
+class ConnectFailed:
+    """A failed connect attempt. `code` is the `DeviceError` code, or "exception"."""
+
+    device_id: str
+    code: str
+
+
 DeviceEvent = DpUpdate | Availability
+
+_SESSION_REJECTED = "914"
 
 
 class Backoff:
@@ -102,6 +126,9 @@ class DeviceWorker:
         *,
         heartbeat_interval: float = 10.0,
         backoff: Backoff | None = None,
+        force_dps: Sequence[str] = (),
+        force_interval: float = 30.0,
+        on_connect_failed: Callable[[ConnectFailed], object] | None = None,
     ) -> None:
         """Prepare the worker thread. Call `start` to run it."""
         self.spec = spec
@@ -110,6 +137,11 @@ class DeviceWorker:
         self._on_event = on_event
         self._heartbeat_interval = heartbeat_interval
         self._backoff = backoff or Backoff()
+        self._force_dps = tuple(force_dps)
+        self._force_interval = force_interval
+        self._on_connect_failed = on_connect_failed
+        self._client: DeviceClient | None = None
+        self._client_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name=f"device-{spec.id}", daemon=True)
 
@@ -119,7 +151,11 @@ class DeviceWorker:
 
     def stop(self, timeout: float | None = None) -> bool:
         """Ask the thread to stop. Return True when it stopped within `timeout`."""
-        self._stop.set()
+        with self._client_lock:
+            self._stop.set()
+            client: object = self._client
+        if isinstance(client, Interruptible):
+            client.interrupt()
         if self._thread.is_alive():
             self._thread.join(timeout)
         return not self._thread.is_alive()
@@ -133,11 +169,18 @@ class DeviceWorker:
             client: DeviceClient | None = None
             try:
                 client = self._client_factory(self.spec)
+                with self._client_lock:
+                    self._client = client
+                    stopped = self._stop.is_set()
+                if stopped:
+                    client.close()
+                    break
                 dps = client.connect()
             except Exception as exc:
                 if client is not None:
                     client.close()
-                self._log_error("device_connect_failed", "Cannot connect to device", exc)
+                if not self._stop.is_set():
+                    self._connect_failed(exc)
                 self._wait_backoff()
                 continue
             self._backoff.reset()
@@ -153,18 +196,45 @@ class DeviceWorker:
                 client.close()
                 self._emit(Availability(self.spec.id, online=False))
             self._wait_backoff()
+        with self._client_lock:
+            self._client = None
         self._log("device_stopped", "Device worker stopped", logging.DEBUG)
 
     def _serve(self, client: DeviceClient) -> None:
         next_heartbeat = time.monotonic() + self._heartbeat_interval
+        updater: object = client
+        force = self._force_dps if isinstance(updater, UpdatesDps) else ()
+        next_force = time.monotonic()
         while not self._stop.is_set():
             self._send_commands(client)
+            if force and isinstance(updater, UpdatesDps) and time.monotonic() >= next_force:
+                updater.update_dps(force)
+                next_force = time.monotonic() + self._force_interval
             dps = client.receive()
             if dps:
                 self._emit(DpUpdate(self.spec.id, MappingProxyType(dps)))
             if time.monotonic() >= next_heartbeat:
                 client.heartbeat()
                 next_heartbeat = time.monotonic() + self._heartbeat_interval
+
+    def _connect_failed(self, exc: Exception) -> None:
+        code = exc.code if isinstance(exc, DeviceError) else "exception"
+        if code == _SESSION_REJECTED:
+            self._log_error(
+                "device_session_rejected",
+                "Device rejected the session. Check the local key and the version, "
+                "or close the other client and power-cycle the device",
+                exc,
+            )
+        else:
+            self._log_error("device_connect_failed", "Cannot connect to device", exc)
+        if self._on_connect_failed is not None:
+            try:
+                self._on_connect_failed(ConnectFailed(self.spec.id, code))
+            except Exception as callback_exc:
+                self._log_error(
+                    "device_event_dropped", "Cannot deliver connect failure", callback_exc
+                )
 
     def _send_commands(self, client: DeviceClient) -> None:
         while True:

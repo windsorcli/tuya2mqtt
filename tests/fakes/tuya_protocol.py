@@ -1,11 +1,23 @@
-"""A fake Tuya Wi-Fi device that speaks the LAN protocol 3.3, 3.4, and 3.5.
+"""A fake Tuya Wi-Fi device that speaks the LAN protocol 3.2 to 3.5.
 
 `FakeTuyaDevice(device_id, key, version)` listens on 127.0.0.1 on a free
 port. Pass `port` to `TinyTuyaClient`. The fake answers DP queries,
-applies controls, answers heartbeats, and sends `STATUS` on `push(dps)`.
-`drop()` closes all connections. While `online` is False, the fake closes
-each new connection at once. A client with the wrong key cannot complete
-a request, because the fake closes the connection on a bad frame.
+applies controls, answers heartbeats and `UPDATEDPS`, and sends `STATUS`
+on `push(dps)`. `drop()` closes all connections. While `online` is False,
+the fake closes each new connection at once. A client with the wrong key
+cannot complete a request, because the fake closes the connection on a
+bad frame.
+
+Modes that copy the behavior of real devices:
+
+- `hidden` DPs are absent from a DP query. `UPDATEDPS` and `push` report them.
+- `device22=True` (always on for 3.2) rejects `DP_QUERY` with "data unvalid"
+  and answers a `CONTROL_NEW` with only null values as a query for those DPs.
+- `strict_query=True` (3.5) rejects the empty `{}` query, as some IR and
+  RF hubs do: https://github.com/jasonacox/tinytuya/issues/730
+- `max_sessions=1` accepts a second connection and closes it at once.
+- `silent=True`, or `freeze()`, reads frames and sends nothing back, as a
+  half-open socket does.
 """
 
 import hashlib
@@ -32,6 +44,9 @@ HEART_BEAT = 0x09
 DP_QUERY = 0x0A
 CONTROL_NEW = 0x0D
 DP_QUERY_NEW = 0x10
+UPDATEDPS = 0x12
+
+_DATA_UNVALID = b"json obj data unvalid"
 
 _RETCODE = struct.pack(">I", 0)
 _POLL = 0.05
@@ -43,15 +58,33 @@ class BadFrame(Exception):
 
 class FakeTuyaDevice:
     def __init__(
-        self, device_id: str, key: str, version: str, dps: dict[str, Any] | None = None
+        self,
+        device_id: str,
+        key: str,
+        version: str,
+        dps: dict[str, Any] | None = None,
+        *,
+        hidden: dict[str, Any] | None = None,
+        device22: bool = False,
+        strict_query: bool = False,
+        max_sessions: int | None = None,
+        silent: bool = False,
     ) -> None:
-        if version not in ("3.3", "3.4", "3.5"):
-            raise ValueError("the fake supports 3.3, 3.4, and 3.5")
+        if version not in ("3.2", "3.3", "3.4", "3.5"):
+            raise ValueError("the fake supports 3.2, 3.3, 3.4, and 3.5")
         self.device_id = device_id
         self.version = version
         self.dps: dict[str, Any] = dict(dps or {"1": False})
+        self.hidden: dict[str, Any] = dict(hidden or {})
+        self.device22 = device22 or version == "3.2"
+        self.strict_query = strict_query
+        self.max_sessions = max_sessions
+        self.silent = silent
         self.controls: list[dict[str, Any]] = []
+        self.queries: list[dict[str, Any]] = []
+        self.update_requests: list[list[int]] = []
         self.connections = 0
+        self.rejected = 0
         self.bad_frames = 0
         self.online = True
         self._key = key.encode("latin1")
@@ -91,10 +124,15 @@ class FakeTuyaDevice:
         for session in sessions:
             session.close()
 
+    def freeze(self) -> None:
+        """Keep each connection open and stop all replies, as a half-open socket does."""
+        self.silent = True
+
     def push(self, dps: dict[str, Any]) -> None:
         """Change DPs on the device side and send STATUS to each client."""
         with self._lock:
-            self.dps.update(dps)
+            for dp, value in dps.items():
+                (self.hidden if dp in self.hidden else self.dps)[dp] = value
             sessions = list(self._sessions)
         for session in sessions:
             session.send_status(dps)
@@ -118,6 +156,13 @@ class FakeTuyaDevice:
             if not self.online:
                 conn.close()
                 continue
+            with self._lock:
+                full = self.max_sessions is not None and len(self._sessions) >= self.max_sessions
+                if full:
+                    self.rejected += 1
+            if full:
+                conn.close()
+                continue
             session = _Session(self, conn)
             with self._lock:
                 self.connections += 1
@@ -129,9 +174,12 @@ class FakeTuyaDevice:
             self.controls.append(dict(dps))
             self.dps.update(dps)
 
-    def _snapshot(self) -> dict[str, Any]:
+    def _snapshot(self, requested: Any = None) -> dict[str, Any]:
         with self._lock:
-            return dict(self.dps)
+            if requested is None:
+                return dict(self.dps)
+            known = self.dps | self.hidden
+            return {dp: known[dp] for dp in requested if dp in known}
 
     def _remove(self, session: "_Session") -> None:
         with self._lock:
@@ -153,7 +201,7 @@ class _Session:
         self._key = device._key
         self._local_nonce = b""
         self._remote_nonce = b""
-        self._ready = device.version == "3.3"
+        self._ready = device.version in ("3.2", "3.3")
         self._seqno = 0x1000
         self._closed = False
 
@@ -185,9 +233,9 @@ class _Session:
             self.close()
 
     def send_status(self, dps: dict[str, Any]) -> None:
-        if not self._ready:
+        if not self._ready or self._device.silent:
             return
-        if self._version == "3.3":
+        if self._version in ("3.2", "3.3"):
             body: dict[str, Any] = {"devId": self._device.device_id, "dps": dps, "t": _now()}
         else:
             body = {"protocol": 4, "t": _now(), "data": {"dps": dps}}
@@ -211,7 +259,7 @@ class _Session:
         return buffer
 
     def _handle(self, frame: bytes, header: Any) -> None:
-        hmac_key = self._key if self._version != "3.3" else None
+        hmac_key = self._key if self._version in ("3.4", "3.5") else None
         try:
             msg = unpack_message(frame, hmac_key=hmac_key, header=header, no_retcode=True)
         except Exception as exc:
@@ -222,6 +270,8 @@ class _Session:
         if payload.startswith(self._version_bytes):
             payload = payload[len(self._version_bytes) + len(H.PROTOCOL_3x_HEADER) :]
 
+        if self._device.silent:
+            return
         if msg.cmd == SESS_KEY_NEG_START:
             self._negotiate_start(msg.seqno, payload)
         elif msg.cmd == SESS_KEY_NEG_FINISH:
@@ -229,7 +279,13 @@ class _Session:
         elif not self._ready:
             raise BadFrame("no session key")
         elif msg.cmd in (DP_QUERY, DP_QUERY_NEW):
-            _parse(payload)
+            request = _parse(payload)
+            with self._device._lock:
+                self._device.queries.append(request)
+            rejected = self._device.device22 or (self._device.strict_query and not request)
+            if rejected:
+                self._send(msg.seqno, msg.cmd, _DATA_UNVALID)
+                return
             body = {"devId": self._device.device_id, "dps": self._device._snapshot()}
             self._send(msg.seqno, msg.cmd, _json(body))
         elif msg.cmd in (CONTROL, CONTROL_NEW):
@@ -237,16 +293,33 @@ class _Session:
             dps = request.get("dps") or request.get("data", {}).get("dps")
             if not isinstance(dps, dict):
                 raise BadFrame("control without dps")
+            if self._device.device22 and all(v is None for v in dps.values()):
+                with self._device._lock:
+                    self._device.queries.append(request)
+                body = {"devId": self._device.device_id, "dps": self._device._snapshot(dps)}
+                header = self._version_bytes + H.PROTOCOL_3x_HEADER
+                self._send(msg.seqno, msg.cmd, header + _json(body), versioned=True)
+                return
             self._device._apply(dps)
             self._send(msg.seqno, msg.cmd, b"")
             self.send_status(dps)
         elif msg.cmd == HEART_BEAT:
             self._send(msg.seqno, HEART_BEAT, b"")
+        elif msg.cmd == UPDATEDPS:
+            ids = _parse(payload).get("dpId")
+            if not isinstance(ids, list):
+                raise BadFrame("updatedps without dpId")
+            with self._device._lock:
+                self._device.update_requests.append(list(ids))
+            self._send(msg.seqno, UPDATEDPS, b"")
+            dps = self._device._snapshot(str(dp) for dp in ids)
+            if dps:
+                self.send_status(dps)
         else:
             raise BadFrame(f"unexpected command {msg.cmd}")
 
     def _negotiate_start(self, seqno: int, local_nonce: bytes) -> None:
-        if self._version == "3.3" or len(local_nonce) != 16:
+        if self._version in ("3.2", "3.3") or len(local_nonce) != 16:
             raise BadFrame("unexpected session key negotiation")
         self._local_nonce = local_nonce
         self._remote_nonce = os.urandom(16)
@@ -270,7 +343,7 @@ class _Session:
     def _decrypt(self, payload: bytes) -> bytes:
         if self._version == "3.5":
             return payload
-        if self._version == "3.3" and payload.startswith(self._version_bytes):
+        if self._version in ("3.2", "3.3") and payload.startswith(self._version_bytes):
             payload = payload[len(self._version_bytes) + len(H.PROTOCOL_3x_HEADER) :]
         if not payload:
             return payload
@@ -290,7 +363,7 @@ class _Session:
             # An empty payload stays empty; the client reads it as an ack.
             if payload:
                 cipher = AESCipher(self._key)
-                if versioned and self._version == "3.3":
+                if versioned and self._version in ("3.2", "3.3"):
                     size = len(H.PROTOCOL_33_HEADER)
                     payload = payload[:size] + cipher.encrypt(payload[size:], use_base64=False)
                 else:
