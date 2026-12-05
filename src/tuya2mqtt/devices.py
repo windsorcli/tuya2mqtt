@@ -13,19 +13,34 @@ Interface:
 - `DeviceClient` is the protocol that `device_worker` uses.
   `TinyTuyaClient(spec)` is the implementation on TCP 6668. Each method
   raises `DeviceError` when the device does not answer correctly.
+- `UpdatesDps` and `Interruptible` are optional protocols.
+  `TinyTuyaClient` implements both. `update_dps(dps)` asks the device to
+  report DPs that a DP query does not return, for example power DPs.
+  `interrupt()` stops a blocking call from another thread.
+
+`TinyTuyaClient.receive` raises `DeviceError("stale")` when no frame
+arrives within `idle_timeout`, so a half-open socket does not stay
+online. DPs with a null value are not in the result of `connect` or
+`receive`. A device22 device (protocol 3.2, or a 3.3 or 3.4 device that
+rejects the DP query) gets its DPs from a range probe that `interrupt`
+can stop.
 
 No log line, error message, or `repr` contains a local key.
 """
 
+import contextlib
 import ipaddress
 import json
 import logging
 import re
-from collections.abc import Mapping
+import socket
+import threading
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 import tinytuya
 
@@ -278,6 +293,46 @@ class DeviceClient(Protocol):
         ...
 
 
+@runtime_checkable
+class UpdatesDps(Protocol):
+    """A `DeviceClient` that can ask the device to report DPs."""
+
+    def update_dps(self, dps: Sequence[str]) -> None:
+        """Ask the device to send `dps` as an update. Do not wait for it."""
+        ...
+
+
+@runtime_checkable
+class Interruptible(Protocol):
+    """A `DeviceClient` whose blocking calls another thread can stop."""
+
+    def interrupt(self) -> None:
+        """Make the current and each later call raise `DeviceError`. Do not raise."""
+        ...
+
+
+# The DP ranges that tinytuya probes on a device22 device.
+_DEVICE22_RANGES = (
+    (2, 11),
+    (11, 21),
+    (21, 31),
+    (50, 61),
+    (61, 71),
+    (100, 111),
+    (111, 121),
+    (121, 131),
+    (131, 141),
+)
+# The v3.5 query that some IR and RF hubs accept when they reject "{}".
+_V35_QUERY: dict[str, Any] = {"data": {"dps": {}}}
+_KEEPALIVE_OPTIONS = (
+    ("TCP_KEEPIDLE", 10),
+    ("TCP_KEEPALIVE", 10),
+    ("TCP_KEEPINTVL", 5),
+    ("TCP_KEEPCNT", 3),
+)
+
+
 class TinyTuyaClient:
     """`DeviceClient` that holds one persistent tinytuya socket."""
 
@@ -288,13 +343,20 @@ class TinyTuyaClient:
         port: int = TUYA_PORT,
         connect_timeout: float = 5.0,
         poll_timeout: float = 0.5,
+        idle_timeout: float = 30.0,
     ) -> None:
-        """Store the connection settings. Call `connect` to open the socket."""
+        """Store the connection settings. Call `connect` to open the socket.
+
+        `idle_timeout` is longer than the heartbeat interval of the caller.
+        """
         self._spec = spec
         self._port = port
         self._connect_timeout = connect_timeout
         self._poll_timeout = poll_timeout
+        self._idle_timeout = idle_timeout
         self._device: Any = None
+        self._last_frame = 0.0
+        self._interrupted = threading.Event()
 
     def __repr__(self) -> str:
         """Return the device ID and IP address, without the local key."""
@@ -303,12 +365,13 @@ class TinyTuyaClient:
     def connect(self) -> dict[str, Any]:
         """Open the socket and return the current DPs."""
         self.close()
+        version = float(self._spec.version)
         try:
             device = tinytuya.Device(
                 self._spec.id,
                 address=self._spec.ip,
                 local_key=self._spec.key,
-                version=float(self._spec.version),
+                version=3.3 if version == 3.2 else version,
                 persist=True,
                 connection_timeout=self._connect_timeout,
                 connection_retry_limit=1,
@@ -316,16 +379,35 @@ class TinyTuyaClient:
                 port=self._port,
                 send_retry_limit=0,
             )
+            if version == 3.2:
+                # With an empty DP list, set_version(3.2) runs a probe that cannot be stopped.
+                device.dps_to_request = {"1": None}
+                device.set_version(3.2)
         except Exception as exc:
             raise _wrap(exc) from None
         self._device = device
-        result = self._call(device.status)
+        self._check_interrupt()
+        result = self._status(device)
+        if device.dev_type == "device22":
+            result = self._probe_device22(device, result)
         device.set_socketTimeout(self._poll_timeout)
+        _set_keepalive(device.socket)
+        self._last_frame = time.monotonic()
         return _dps(result) or {}
 
     def receive(self) -> dict[str, Any] | None:
-        """Wait up to the poll timeout. Return the changed DPs, or None."""
-        return _dps(self._call(self._require().receive))
+        """Wait up to the poll timeout. Return the changed DPs, or None.
+
+        Raise `DeviceError("stale")` when no frame arrived within `idle_timeout`.
+        """
+        dps = _dps(self._call(self._require().receive))
+        if time.monotonic() - self._last_frame > self._idle_timeout:
+            raise DeviceError("stale", f"no frame from the device in {self._idle_timeout:g} s")
+        return dps
+
+    def update_dps(self, dps: Sequence[str]) -> None:
+        """Send UPDATEDPS for `dps` without waiting for an answer."""
+        self._call(self._require().updatedps, [int(dp) for dp in dps], nowait=True)
 
     def set_dps(self, dps: Mapping[str, Any]) -> None:
         """Send new DP values without waiting for an answer."""
@@ -341,16 +423,58 @@ class TinyTuyaClient:
         if device is not None:
             device.close()
 
+    def interrupt(self) -> None:
+        """Stop a blocking call from another thread. Later calls raise `DeviceError`."""
+        self._interrupted.set()
+        device = self._device
+        sock = getattr(device, "socket", None)
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
     def _require(self) -> Any:
         if self._device is None:
             raise DeviceError("closed", "connection is closed")
         return self._device
 
+    def _check_interrupt(self) -> None:
+        if self._interrupted.is_set():
+            raise DeviceError("interrupted", "connection was interrupted")
+
+    def _status(self, device: Any) -> Any:
+        result = self._invoke(device.status)
+        if device.version >= 3.5 and _rejected_query(result):
+            # The fallback query stays on this instance, so a later status uses it too.
+            for command in (tinytuya.DP_QUERY, tinytuya.DP_QUERY_NEW):
+                device.payload_dict.setdefault(command, {})["command"] = _V35_QUERY
+            result = self._invoke(device.status)
+        return self._check(result)
+
+    def _probe_device22(self, device: Any, first: Any) -> dict[str, Any]:
+        found = dict(_dps(first) or {})
+        for start, stop in _DEVICE22_RANGES:
+            self._check_interrupt()
+            device.dps_to_request = {"1": None} | {str(dp): None for dp in range(start, stop)}
+            found.update(_dps(self._call(device.status)) or {})
+        device.dps_to_request = dict.fromkeys(found or ("1",))
+        return {"dps": found}
+
     def _call(self, method: Any, *args: Any, **kwargs: Any) -> Any:
+        return self._check(self._invoke(method, *args, **kwargs))
+
+    def _invoke(self, method: Any, *args: Any, **kwargs: Any) -> Any:
+        self._check_interrupt()
         try:
             result = method(*args, **kwargs)
         except Exception as exc:
             raise _wrap(exc) from None
+        # tinytuya resets raw_recv at each call and adds each frame it reads, an ack too.
+        if self._device is not None and self._device.raw_recv:
+            self._last_frame = time.monotonic()
+        self._check_interrupt()
+        return result
+
+    def _check(self, result: Any) -> Any:
         if isinstance(result, dict) and "Err" in result:
             code = str(result.get("Err"))
             raise DeviceError(code, f"tinytuya error {code}: {_error_text(code)}")
@@ -364,9 +488,30 @@ def _dps(result: object) -> dict[str, Any] | None:
     if not isinstance(result, dict):
         return None
     dps = result.get("dps")
-    if not isinstance(dps, dict) or not dps:
+    if not isinstance(dps, dict):
         return None
-    return {str(k): v for k, v in dps.items()}
+    # A null value means the device did not report the DP, not that the DP is off.
+    return {str(k): v for k, v in dps.items() if v is not None} or None
+
+
+def _rejected_query(result: object) -> bool:
+    return (
+        isinstance(result, dict)
+        and result.get("Err") == "900"
+        and "data unvalid" in str(result.get("Payload"))
+    )
+
+
+def _set_keepalive(sock: socket.socket | None) -> None:
+    # The kernel probes an idle socket, so a device that loses power is found even without traffic.
+    if sock is None:
+        return
+    with contextlib.suppress(OSError):
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in _KEEPALIVE_OPTIONS:
+            option = getattr(socket, name, None)
+            if option is not None:
+                sock.setsockopt(socket.IPPROTO_TCP, option, value)
 
 
 def _wrap(exc: Exception) -> DeviceError:
@@ -375,7 +520,7 @@ def _wrap(exc: Exception) -> DeviceError:
 
 
 _ERROR_TEXT = {
-    "900": "invalid JSON response",
+    "900": "invalid JSON response, or the device rejected the query",
     "901": "network error",
     "902": "timeout",
     "904": "unexpected payload",

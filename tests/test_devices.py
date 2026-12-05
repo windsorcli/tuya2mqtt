@@ -1,5 +1,8 @@
 import json
 import logging
+import socket
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -249,3 +252,105 @@ def test_client_raises_after_close() -> None:
     client = TinyTuyaClient(DeviceSpec(DEVICE_ID, "x", KEY, "127.0.0.1", "3.4"))
     with pytest.raises(DeviceError, match="closed"):
         client.receive()
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_client_raises_when_a_half_open_socket_goes_silent(version: str) -> None:
+    with FakeTuyaDevice(DEVICE_ID, KEY, version) as device:
+        client = TinyTuyaClient(
+            spec_for(device),
+            port=device.port,
+            connect_timeout=2,
+            poll_timeout=0.05,
+            idle_timeout=0.3,
+        )
+        try:
+            client.connect()
+            device.freeze()
+            started = time.monotonic()
+            with pytest.raises(DeviceError) as info:
+                for _ in range(100):
+                    client.heartbeat()
+                    client.receive()
+            assert info.value.code == "stale"
+            assert time.monotonic() - started < 2
+        finally:
+            client.close()
+
+
+def test_client_sets_tcp_keepalive() -> None:
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.4") as device:
+        client = client_for(device)
+        try:
+            client.connect()
+            sock = client._device.socket
+            assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_update_dps_reports_dps_that_a_query_omits(version: str) -> None:
+    with FakeTuyaDevice(DEVICE_ID, KEY, version, {"1": False}, hidden={"18": 120}) as device:
+        client = client_for(device)
+        try:
+            assert client.connect() == {"1": False}
+            client.update_dps(["18"])
+            assert receive_until(client, {"18": 120})
+            assert device.update_requests == [[18]]
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_first_status_drops_null_dps(version: str) -> None:
+    with FakeTuyaDevice(DEVICE_ID, KEY, version, {"1": False, "18": None}) as device:
+        client = client_for(device)
+        try:
+            assert client.connect() == {"1": False}
+            device.push({"18": 5})
+            assert receive_until(client, {"18": 5})
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize("version", ["3.2", "3.3", "3.4"])
+def test_client_detects_the_dps_of_a_device22(version: str) -> None:
+    # tinytuya switches to device22 on "data unvalid" and asks for DPs by range.
+    dps = {"1": True, "4": 5, "101": 3}
+    with FakeTuyaDevice(DEVICE_ID, KEY, version, dps, device22=True) as device:
+        client = client_for(device)
+        try:
+            assert client.connect() == dps
+            assert device.controls == []
+            client.set_dps({"4": 6})
+            assert receive_until(client, {"4": 6})
+        finally:
+            client.close()
+
+
+@pytest.mark.parametrize("version", ["3.2", "3.4"])
+def test_interrupt_stops_a_connect_to_a_silent_device(version: str) -> None:
+    with FakeTuyaDevice(DEVICE_ID, KEY, version, silent=True) as device:
+        client = TinyTuyaClient(spec_for(device), port=device.port, connect_timeout=5)
+        timer = threading.Timer(0.2, client.interrupt)
+        timer.start()
+        started = time.monotonic()
+        try:
+            with pytest.raises(DeviceError):
+                client.connect()
+        finally:
+            timer.cancel()
+            client.close()
+        assert time.monotonic() - started < 2
+
+
+def test_client_queries_a_v35_hub_that_rejects_the_empty_query() -> None:
+    # Some IR and RF hubs reject "{}": https://github.com/jasonacox/tinytuya/issues/730
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.5", {"1": True}, strict_query=True) as device:
+        client = client_for(device)
+        try:
+            assert client.connect() == {"1": True}
+            assert device.queries == [{}, {"data": {"dps": {}}}]
+        finally:
+            client.close()

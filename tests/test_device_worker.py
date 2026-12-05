@@ -14,6 +14,7 @@ from tuya2mqtt.device_worker import (
     COMMAND_QUEUE_SIZE,
     Availability,
     Backoff,
+    ConnectFailed,
     DeviceEvent,
     DeviceWorker,
     DpUpdate,
@@ -276,3 +277,130 @@ def test_worker_with_a_bad_key_stays_offline() -> None:
         assert device.wait_for(lambda: device.connections >= 3)
         assert worker.stop(5)
     assert events.items == []
+
+
+def protocol_client(device: FakeTuyaDevice, **kwargs: Any) -> Callable[[DeviceSpec], Any]:
+    kwargs.setdefault("connect_timeout", 1)
+
+    def make(spec: DeviceSpec) -> TinyTuyaClient:
+        return TinyTuyaClient(spec, port=device.port, poll_timeout=0.05, **kwargs)
+
+    return make
+
+
+def spec_for(version: str) -> DeviceSpec:
+    return DeviceSpec(DEVICE_ID, "Desk lamp", KEY, "127.0.0.1", version)
+
+
+def test_worker_goes_offline_when_the_socket_goes_silent() -> None:
+    events = Events()
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.4") as device:
+        worker = DeviceWorker(
+            SPEC,
+            protocol_client(device, idle_timeout=0.3),
+            events,
+            heartbeat_interval=0.1,
+            backoff=fast_backoff(),
+        )
+        worker.start()
+        try:
+            assert events.wait(online_count(1))
+            device.freeze()
+            assert events.wait(lambda items: events.availability()[-1:] == [False])
+            device.silent = False
+            assert events.wait(online_count(2))
+        finally:
+            assert worker.stop(5)
+
+
+def test_worker_requests_force_dps_after_connect_and_on_a_timer(worker_factory: Any) -> None:
+    events, factory = Events(), FakeClientFactory({"1": True})
+    worker_factory(factory, events, force_dps=("18", "19"), force_interval=0.05)
+    assert events.wait(online_count(1))
+    deadline = time.monotonic() + 5
+    while len(factory.update_requests) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert factory.update_requests[:3] == [["18", "19"]] * 3
+
+
+def test_worker_reports_force_dps_from_the_protocol_fake() -> None:
+    events = Events()
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.4", {"1": False}, hidden={"18": 120}) as device:
+        worker = DeviceWorker(
+            SPEC, protocol_client(device), events, force_dps=("18",), backoff=fast_backoff()
+        )
+        worker.start()
+        try:
+            assert events.wait(has_update({"18": 120}))
+            assert events.updates()[0] == {"1": False}
+        finally:
+            assert worker.stop(5)
+
+
+def test_worker_logs_a_rejected_session_with_a_hint(
+    caplog: pytest.LogCaptureFixture, worker_factory: Any
+) -> None:
+    caplog.set_level(logging.WARNING, "tuya2mqtt.device_worker")
+    events, factory = Events(), FakeClientFactory(connect_failures=2, connect_error="914")
+    failures: list[ConnectFailed] = []
+    worker_factory(factory, events, on_connect_failed=failures.append)
+    assert events.wait(online_count(1))
+    assert failures == [ConnectFailed(DEVICE_ID, "914")] * 2
+    records = [r for r in caplog.records if getattr(r, "event", None) == "device_session_rejected"]
+    assert len(records) == 2
+    assert "power-cycle" in records[0].getMessage()
+
+
+def test_worker_reports_other_connect_failures(worker_factory: Any) -> None:
+    events, factory = Events(), FakeClientFactory(connect_failures=1)
+    failures: list[ConnectFailed] = []
+    worker_factory(factory, events, on_connect_failed=failures.append)
+    assert events.wait(online_count(1))
+    assert failures == [ConnectFailed(DEVICE_ID, "901")]
+
+
+@pytest.mark.parametrize("version", ["3.2", "3.4"])
+def test_stop_interrupts_a_connect_to_a_silent_device(version: str) -> None:
+    events = Events()
+    with FakeTuyaDevice(DEVICE_ID, KEY, version, silent=True) as device:
+        worker = DeviceWorker(
+            spec_for(version),
+            protocol_client(device, connect_timeout=5),
+            events,
+            backoff=fast_backoff(),
+        )
+        worker.start()
+        assert device.wait_for(lambda: device.connections >= 1)
+        time.sleep(0.1)
+        started = time.monotonic()
+        assert worker.stop(5)
+        assert time.monotonic() - started < 1
+    assert events.items == []
+
+
+def test_two_workers_share_the_one_session_slot(caplog: pytest.LogCaptureFixture) -> None:
+    # A device accepts one LAN session and closes the next during key negotiation.
+    caplog.set_level(logging.WARNING, "tuya2mqtt.device_worker")
+    first, second = Events(), Events()
+    failures: list[ConnectFailed] = []
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.4", max_sessions=1) as device:
+        client = protocol_client(device)
+        worker_a = DeviceWorker(SPEC, client, first, backoff=fast_backoff())
+        worker_b = DeviceWorker(
+            SPEC, client, second, backoff=fast_backoff(), on_connect_failed=failures.append
+        )
+        worker_a.start()
+        try:
+            assert first.wait(online_count(1))
+            worker_b.start()
+            assert device.wait_for(lambda: device.rejected >= 2)
+            assert second.availability() == []
+            assert worker_a.stop(5)
+            assert second.wait(online_count(1))
+        finally:
+            assert worker_a.stop(5)
+            assert worker_b.stop(5)
+    assert failures
+    assert {f.code for f in failures} == {"914"}
+    events = {getattr(r, "event", None) for r in caplog.records}
+    assert "device_session_rejected" in events
