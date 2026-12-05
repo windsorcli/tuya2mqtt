@@ -27,6 +27,40 @@
       "labels": [
         "chore"
       ]
+    },
+    {
+      "description": "Hold the builder on Python 3.13 to match the distroless runtime",
+      "matchPackageNames": [
+        "python"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchUpdateTypes": [
+        "major",
+        "minor"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Group container base and builder digest updates",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "groupName": "container base images",
+      "labels": [
+        "chore"
+      ]
+    },
+    {
+      "description": "Group Python lock file updates",
+      "matchManagers": [
+        "pep621"
+      ],
+      "groupName": "python dependencies",
+      "labels": [
+        "chore"
+      ]
     }
   ],
   "platformAutomerge": true
