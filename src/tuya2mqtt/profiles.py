@@ -62,6 +62,8 @@ class ValidationError(ValueError):
 
 
 class DpType(StrEnum):
+    """The type of a Tuya DP, as the bridge reads it."""
+
     BOOLEAN = "boolean"
     INTEGER = "integer"
     ENUM = "enum"
@@ -71,6 +73,8 @@ class DpType(StrEnum):
 
 
 class Component(StrEnum):
+    """The Home Assistant component of an entity."""
+
     SWITCH = "switch"
     BINARY_SENSOR = "binary_sensor"
     SENSOR = "sensor"
@@ -138,7 +142,21 @@ class Entity:
     enabled_by_default: bool = True
 
     def validate(self, payload: str) -> DpValue:
-        """Return the raw DP value for a `set` payload. Raise ValidationError if it is invalid."""
+        """Convert a `set` payload to the raw DP value.
+
+        A boolean payload is `ON` or `OFF`. An integer payload is a plain decimal in
+        display units; the method applies `scale` and checks `minimum`, `maximum`, and `step`.
+        An enum payload is one of `options`.
+
+        Args:
+            payload: The text of the MQTT `set` message.
+
+        Returns:
+            The value to send to the device.
+
+        Raises:
+            ValidationError: The entity is read-only, or the payload does not fit the DP.
+        """
         if not self.writable:
             raise ValidationError("entity is read-only")
         if len(payload) > MAX_PAYLOAD:
@@ -173,7 +191,13 @@ class Entity:
         return raw
 
     def format(self, raw: object) -> str:
-        """Return the state text for a raw DP value. Raise ValueError if the type is wrong."""
+        """Convert a raw DP value to the text of a state message.
+
+        An integer is scaled by `scale`: raw 215 with scale 1 gives `21.5`.
+
+        Raises:
+            ValueError: The value has the wrong Python type for the DP type.
+        """
         match self.dp_type:
             case DpType.BOOLEAN:
                 if not isinstance(raw, bool):
@@ -190,14 +214,17 @@ class Entity:
 
     @property
     def display_minimum(self) -> Decimal | None:
+        """The lowest value in display units, or None if the DP has no minimum."""
         return None if self.minimum is None else Decimal(self.minimum).scaleb(-self.scale)
 
     @property
     def display_maximum(self) -> Decimal | None:
+        """The highest value in display units, or None if the DP has no maximum."""
         return None if self.maximum is None else Decimal(self.maximum).scaleb(-self.scale)
 
     @property
     def display_step(self) -> Decimal | None:
+        """The step in display units, or None if the DP has no step."""
         return None if self.step is None else Decimal(self.step).scaleb(-self.scale)
 
 
@@ -213,19 +240,24 @@ class Light:
 
 @dataclass(frozen=True)
 class Profile:
+    """The entities of one device and the lights built from them."""
+
     name: str
     source: str
     entities: tuple[Entity, ...]
     lights: tuple[Light, ...] = ()
 
     def entity(self, key: str) -> Entity | None:
+        """Return the entity with this key, or None."""
         return next((e for e in self.entities if e.key == key), None)
 
     def entities_for_dp(self, dp: int) -> tuple[Entity, ...]:
+        """Return every entity that reads this DP."""
         return tuple(e for e in self.entities if e.dp == dp)
 
     @property
     def light_members(self) -> frozenset[str]:
+        """The keys of the entities that belong to a light. Discovery skips these."""
         keys: set[str] = set()
         for light in self.lights:
             keys.add(light.switch.key)
@@ -251,6 +283,8 @@ class MappingDp:
 
 @dataclass(frozen=True)
 class DpSpec:
+    """One DP of an entity in a profile file. A None field takes its value from the mapping."""
+
     dp: int
     name: str
     dp_type: DpType | None
@@ -265,6 +299,8 @@ class DpSpec:
 
 @dataclass(frozen=True)
 class EntitySpec:
+    """One entity of a profile file, before the bridge joins it with the device mapping."""
+
     entity: str
     name: str | None
     hint: str | None
@@ -287,6 +323,8 @@ class ProfileDoc:
 
 @dataclass(frozen=True)
 class Catalog:
+    """The loaded profile files, grouped by source."""
+
     user: tuple[ProfileDoc, ...] = ()
     vendored: tuple[ProfileDoc, ...] = ()
     builtin: tuple[ProfileDoc, ...] = ()
@@ -294,6 +332,8 @@ class Catalog:
 
 @dataclass(frozen=True)
 class DirectoryLoad:
+    """The profiles of one directory and one message for each file that failed."""
+
     docs: tuple[ProfileDoc, ...]
     errors: tuple[str, ...] = field(default=())
 
@@ -472,7 +512,18 @@ def _parse_entity(raw: object, where: str) -> EntitySpec:
 
 
 def parse_profile(text: str | bytes, source: str = "") -> ProfileDoc:
-    """Parse and validate one profile file. Raise ProfileError if it is not valid."""
+    """Parse and validate one profile file.
+
+    The function treats the text as untrusted. It rejects YAML aliases, anchors, tags that
+    build Python objects, nesting deeper than `MAX_YAML_DEPTH`, and files above the size limits.
+
+    Args:
+        text: The file content.
+        source: A label for logs and for `ProfileDoc.source`, usually the file name.
+
+    Raises:
+        ProfileError: The file is not valid UTF-8 YAML or does not match the schema.
+    """
     if len(text) > MAX_FILE_BYTES:
         raise ProfileError("profile file is too large")
     if isinstance(text, bytes):
@@ -496,7 +547,10 @@ def parse_profile(text: str | bytes, source: str = "") -> ProfileDoc:
 
 
 def load_directory(path: Path) -> DirectoryLoad:
-    """Load every `.yaml` and `.yml` file of a directory, in name order."""
+    """Load every `.yaml` and `.yml` file of a directory, in name order.
+
+    The function does not raise. It returns one error message for each file that fails.
+    """
     docs: list[ProfileDoc] = []
     errors: list[str] = []
     try:
@@ -525,7 +579,16 @@ def load_builtin() -> DirectoryLoad:
 
 
 def load_catalog(profiles_dir: Path | None = None, vendored_dir: Path | None = None) -> Catalog:
-    """Load the built-in, vendored, and user profiles. Raise ProfileError on a bad file."""
+    """Load the built-in, vendored, and user profiles.
+
+    Args:
+        profiles_dir: The directory of user profiles, or None.
+        vendored_dir: The directory of Tuya Local profiles, or None. A bad file here is
+            logged and skipped.
+
+    Raises:
+        ProfileError: A built-in or user profile file is not valid.
+    """
     parts: list[tuple[str, DirectoryLoad]] = [("built-in", load_builtin())]
     if vendored_dir is not None:
         parts.append(("vendored", load_directory(vendored_dir)))

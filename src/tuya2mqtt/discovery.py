@@ -25,30 +25,37 @@ INFO_VERSION_FIELD: Final = "version"
 
 
 def bridge_state_topic(base: str) -> str:
+    """The retained topic of the bridge state, `online` or `offline`."""
     return f"{base}/bridge/state"
 
 
 def bridge_info_topic(base: str) -> str:
+    """The retained topic of the bridge info JSON."""
     return f"{base}/bridge/info"
 
 
 def bridge_devices_topic(base: str) -> str:
+    """The retained topic of the device list JSON."""
     return f"{base}/bridge/devices"
 
 
 def availability_topic(base: str, device_id: str) -> str:
+    """The retained availability topic of one device."""
     return f"{base}/{device_id}/availability"
 
 
 def state_topic(base: str, device_id: str, key: str) -> str:
+    """The retained state topic of one entity."""
     return f"{base}/{device_id}/{key}/state"
 
 
 def command_topic(base: str, device_id: str, key: str) -> str:
+    """The `set` topic of one entity. Messages on it are not retained."""
     return f"{base}/{device_id}/{key}/set"
 
 
 def config_topic(prefix: str, component: str, base: str, device_id: str, key: str) -> str:
+    """The retained discovery topic of one entity."""
     return f"{prefix}/{component}/{base}/{device_id}_{key}/config"
 
 
@@ -61,6 +68,7 @@ class Settings:
     bridge_version: str = "0"
 
     def __post_init__(self) -> None:
+        """Raise ValueError if a topic is not safe to use in MQTT topics."""
         if not _NAME_RE.fullmatch(self.base_topic):
             raise ValueError("base_topic must be one level of letters, digits, _ or -")
         levels = self.discovery_topic.split("/")
@@ -70,17 +78,22 @@ class Settings:
 
 @dataclass(frozen=True)
 class Device:
+    """The identity of a device in Home Assistant."""
+
     device_id: str
     name: str
     product_id: str | None = None
 
     def __post_init__(self) -> None:
+        """Raise ValueError if the device ID is not safe to use in MQTT topics."""
         if not _NAME_RE.fullmatch(self.device_id):
             raise ValueError("device_id must use letters, digits, _ or -")
 
 
 @dataclass(frozen=True)
 class Message:
+    """An MQTT message that the runtime publishes."""
+
     topic: str
     payload: str
     retain: bool = True
@@ -237,7 +250,12 @@ def _diagnostics(settings: Settings, device: Device) -> list[Message]:
 
 
 def device_messages(settings: Settings, device: Device, profile: Profile) -> list[Message]:
-    """Return the retained discovery messages of one device."""
+    """Return the retained discovery messages of one device.
+
+    The result has one message for each entity or light of the profile, and four diagnostic
+    sensors (IP address, protocol version, profile, and last message). Entities that belong
+    to a light have no message of their own.
+    """
     prefix, base, dev = settings.discovery_topic, settings.base_topic, device.device_id
     members = profile.light_members
     out = [
@@ -260,7 +278,11 @@ def device_messages(settings: Settings, device: Device, profile: Profile) -> lis
 
 
 def bridge_messages(settings: Settings) -> list[Message]:
-    """Return the retained discovery messages of the bridge device."""
+    """Return the retained discovery messages of the bridge device.
+
+    The diagnostic entities show the bridge state, the number of connected devices, and the
+    bridge version.
+    """
     base, prefix = settings.base_topic, settings.discovery_topic
     common: dict[str, object] = {
         "has_entity_name": True,
