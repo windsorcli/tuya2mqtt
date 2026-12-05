@@ -8,11 +8,14 @@ from decimal import Decimal
 from functools import cached_property
 from typing import Final
 
-from tuya2mqtt.profiles import Component, Entity, Light, Profile
+from tuya2mqtt.profiles import DEVICE_ID_RE, Component, Entity, Light, Profile
 from tuya2mqtt.topics import Topics
 
 _NAME_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _ORIGIN_NAME: Final = "tuya2mqtt"
+# Kelvin range that discovery gives to a light. The DP range maps onto it in a straight line.
+LIGHT_MIN_KELVIN: Final = 2700
+LIGHT_MAX_KELVIN: Final = 6500
 
 # Field names of the items in `<base>/bridge/devices` and of `<base>/bridge/info`.
 DEVICES_FIELDS: Final = {
@@ -58,7 +61,7 @@ class Device:
 
     def __post_init__(self) -> None:
         """Raise ValueError if the device ID is not safe to use in MQTT topics."""
-        if not _NAME_RE.fullmatch(self.device_id):
+        if not DEVICE_ID_RE.fullmatch(self.device_id):
             raise ValueError("device_id must use letters, digits, _ or -")
 
 
@@ -176,11 +179,30 @@ def _light_payload(settings: Settings, device: Device, light: Light) -> dict[str
         "origin": _origin(settings),
         **_availability(settings, device),
     }
-    top = light.brightness.display_maximum if light.brightness else None
-    if light.brightness is not None and top is not None:
-        payload["brightness_state_topic"] = topics.state(dev, light.brightness.key)
-        payload["brightness_command_topic"] = topics.command(dev, light.brightness.key)
+    bright = light.brightness
+    top = bright.display_maximum if bright else None
+    if bright is not None and top is not None:
+        payload["brightness_state_topic"] = topics.state(dev, bright.key)
+        payload["brightness_command_topic"] = topics.command(dev, bright.key)
         payload["brightness_scale"] = max(1, int(top))
+        low = bright.display_minimum
+        if low is not None and low > 1:
+            payload["brightness_command_template"] = (
+                f"{{{{ [value | int, {_number(low)}] | max }}}}"
+            )
+    temp = light.color_temp
+    if temp is not None and temp.display_minimum is not None and temp.display_maximum is not None:
+        lo, hi = _number(temp.display_minimum), _number(temp.display_maximum)
+        span = LIGHT_MAX_KELVIN - LIGHT_MIN_KELVIN
+        payload["color_temp_kelvin"] = True
+        payload["min_kelvin"] = LIGHT_MIN_KELVIN
+        payload["max_kelvin"] = LIGHT_MAX_KELVIN
+        payload["color_temp_kelvin_state_topic"] = topics.state(dev, temp.key)
+        payload["color_temp_kelvin_command_topic"] = topics.command(dev, temp.key)
+        to_raw = f"{lo} + (value | int - {LIGHT_MIN_KELVIN}) * {hi - lo} / {span}"
+        to_kelvin = f"{LIGHT_MIN_KELVIN} + (value | float - {lo}) * {span} / {hi - lo}"
+        payload["color_temp_kelvin_command_template"] = f"{{{{ ({to_raw}) | round | int }}}}"
+        payload["color_temp_kelvin_value_template"] = f"{{{{ ({to_kelvin}) | round | int }}}}"
     return payload
 
 
