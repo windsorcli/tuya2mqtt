@@ -291,3 +291,15 @@ def test_missing_license_is_logged(tmp_path: Path, caplog: pytest.LogCaptureFixt
     with caplog.at_level("WARNING", logger="tuya2mqtt.profiles"):
         profiles.load_catalog(vendored_dir=tmp_path)
     assert "no LICENSE.md" in caplog.text
+
+
+def test_builtin_dj_color_temp_follows_reported_dps() -> None:
+    catalog = Catalog(builtin=profiles.load_builtin().docs)
+    both = {20: True, 22: 500, 23: 300}
+    with_temp = profiles.select_profile(catalog, device_id="d", category="dj", reported=both)
+    assert with_temp.lights[0].color_temp is not None
+    dim_only = profiles.select_profile(
+        catalog, device_id="d", category="dj", reported={20: True, 22: 500}
+    )
+    assert dim_only.lights[0].color_temp is None
+    assert dim_only.lights[0].brightness is not None
