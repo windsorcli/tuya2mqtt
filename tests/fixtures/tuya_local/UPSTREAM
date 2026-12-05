@@ -1,0 +1,5 @@
+Source: https://github.com/make-all/tuya-local
+Commit: d5542e0f6ebed888cc0de63f96d1f1ba5d63401e
+Path: custom_components/tuya_local/devices/
+Files: aubess_1gang_switch.yaml, atorch_s1bw_smartplug.yaml
+License: MIT (LICENSE.md in this directory)
