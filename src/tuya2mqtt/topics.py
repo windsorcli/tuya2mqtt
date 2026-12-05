@@ -43,33 +43,41 @@ class Topics:
     status_topic: str = "homeassistant/status"
 
     def __post_init__(self) -> None:
+        """Reject a base topic or a prefix that is not a valid topic."""
         _filter(self.base, "base_topic")
         _filter(self.discovery_prefix, "discovery_topic")
         _filter(self.status_topic, "status_topic")
 
     @property
     def bridge_state(self) -> str:
+        """The retained topic of the bridge state, `online` or `offline`."""
         return f"{self.base}/bridge/state"
 
     @property
     def bridge_info(self) -> str:
+        """The retained topic of the bridge info JSON."""
         return f"{self.base}/bridge/info"
 
     @property
     def bridge_devices(self) -> str:
+        """The retained topic of the device list JSON."""
         return f"{self.base}/bridge/devices"
 
     @property
     def set_filter(self) -> str:
+        """The subscription filter for the `set` topics of all entities."""
         return f"{self.base}/+/+/set"
 
     def availability(self, device_id: str) -> str:
+        """The retained availability topic of one device."""
         return f"{self.base}/{_segment(device_id, 'device ID')}/availability"
 
     def state(self, device_id: str, key: str) -> str:
+        """The retained state topic of one entity."""
         return f"{self.base}/{_segment(device_id, 'device ID')}/{_segment(key, 'DP key')}/state"
 
     def command(self, device_id: str, key: str) -> str:
+        """The `set` topic of one entity."""
         return f"{self.base}/{_segment(device_id, 'device ID')}/{_segment(key, 'DP key')}/set"
 
     def discovery(self, component: str, device_id: str, key: str) -> str:
@@ -119,6 +127,7 @@ def parse_bool(text: str) -> bool:
 
 
 def format_bool(value: bool) -> str:
+    """Return the MQTT payload of a boolean value, `ON` or `OFF`."""
     return "ON" if value else "OFF"
 
 

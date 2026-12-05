@@ -24,12 +24,15 @@ DRAIN_TIMEOUT = 5.0
 
 @dataclass(frozen=True)
 class TlsSettings:
+    """The `mqtt.tls.*` settings of the config file."""
+
     enabled: bool = True
     ca_file: Path | None = None
     cert_file: Path | None = None
     key_file: Path | None = None
 
     def __post_init__(self) -> None:
+        """Reject a certificate without its key, and TLS files with TLS off."""
         if (self.cert_file is None) != (self.key_file is None):
             raise ValueError("mqtt.tls.cert_file and mqtt.tls.key_file must be set together")
         if not self.enabled and (self.ca_file or self.cert_file):
@@ -51,6 +54,7 @@ class MqttSettings:
     keepalive: int = 60
 
     def __post_init__(self) -> None:
+        """Reject settings that cannot make a connection."""
         if not self.host:
             raise ValueError("mqtt.host is required")
         if self.port is not None and not 0 < self.port < 65536:
@@ -70,6 +74,7 @@ class MqttSettings:
 
     @property
     def effective_port(self) -> int:
+        """The `port` setting, or 8883 with TLS and 1883 without TLS."""
         if self.port is not None:
             return self.port
         return 8883 if self.tls.enabled else 1883
@@ -92,15 +97,18 @@ class Backoff:
     """Exponential backoff with jitter, between `minimum` and `maximum` seconds."""
 
     def __init__(self, minimum: float = 1.0, maximum: float = 60.0) -> None:
+        """Start at the first attempt."""
         self._minimum = minimum
         self._maximum = maximum
         self._attempt = 0
         self._random = secrets.SystemRandom()
 
     def reset(self) -> None:
+        """Go back to the first attempt after a successful connect."""
         self._attempt = 0
 
     def next(self) -> float:
+        """Return the delay before the next attempt, and count the attempt."""
         ceiling = min(self._maximum, self._minimum * 2 ** min(self._attempt, 16))
         self._attempt += 1
         return self._random.uniform(self._minimum, ceiling)
@@ -151,6 +159,7 @@ class Bridge:
         on_homeassistant_online: Callable[[], None] | None = None,
         backoff: Backoff | None = None,
     ) -> None:
+        """Make a bridge. `run()` connects it."""
         self._settings = settings
         self._topics = topics
         self._homeassistant = homeassistant
@@ -164,25 +173,32 @@ class Bridge:
 
     @property
     def topics(self) -> Topics:
+        """The topic layout of the bridge."""
         return self._topics
 
     @property
     def connected(self) -> bool:
+        """True while a session with the broker is up."""
         return self._connected.is_set()
 
     async def wait_connected(self) -> None:
+        """Wait until a session with the broker is up."""
         await self._connected.wait()
 
     def publish_state(self, device_id: str, key: str, value: str) -> None:
+        """Queue the retained state of one entity."""
         self._queue(self._topics.state(device_id, key), value)
 
     def publish_availability(self, device_id: str, online: bool) -> None:
+        """Queue the retained availability of one device."""
         self._queue(self._topics.availability(device_id), "online" if online else "offline")
 
     def publish_bridge_info(self, payload: str) -> None:
+        """Queue the retained bridge info JSON."""
         self._queue(self._topics.bridge_info, payload)
 
     def publish_bridge_devices(self, payload: str) -> None:
+        """Queue the retained device list JSON."""
         self._queue(self._topics.bridge_devices, payload)
 
     def publish_discovery(self, component: str, device_id: str, key: str, payload: str) -> None:
@@ -199,6 +215,7 @@ class Bridge:
         self._stopping.set()
 
     async def run(self) -> None:
+        """Connect, serve, and reconnect with backoff until `stop()`."""
         while not self._stopping.is_set():
             try:
                 await self._session()
