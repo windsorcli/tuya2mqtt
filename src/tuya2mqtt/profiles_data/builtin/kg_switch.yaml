@@ -1,0 +1,9 @@
+name: Wall switch
+categories: [kg]
+entities:
+  - entity: switch
+    name: Switch
+    dps:
+      - id: 1
+        name: switch
+        type: boolean

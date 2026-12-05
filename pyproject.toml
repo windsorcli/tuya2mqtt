@@ -4,10 +4,21 @@ version = "0.0.0"
 description = "Bridge between Tuya local devices and MQTT"
 requires-python = ">=3.13,<3.14"
 license = "MIT"
-dependencies = ["aiomqtt", "tinytuya"]
+dependencies = [
+    "aiomqtt",
+    "pyyaml>=6.0.4",
+    "tinytuya",
+]
 
 [dependency-groups]
-dev = ["hypothesis", "mypy", "pip-audit", "pytest", "ruff"]
+dev = [
+    "hypothesis",
+    "mypy",
+    "pip-audit",
+    "pytest",
+    "ruff",
+    "types-pyyaml>=6.0.12.20261122",
+]
 
 [tool.pytest.ini_options]
 addopts = "-ra --strict-markers"
