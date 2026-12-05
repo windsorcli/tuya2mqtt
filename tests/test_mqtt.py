@@ -49,6 +49,7 @@ class FakeClient:
 
     instances: list["FakeClient"] = []
     fail_connects = 0
+    fail_publish = False
 
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
@@ -70,6 +71,8 @@ class FakeClient:
         self.exited = True
 
     async def publish(self, topic: str, payload: bytes, qos: int, retain: bool) -> None:
+        if FakeClient.fail_publish:
+            raise aiomqtt.MqttError("connection lost")
         self.published.append((topic, payload, qos, retain))
 
     async def subscribe(self, topic: str, **kwargs: Any) -> None:
@@ -91,6 +94,7 @@ class FakeClient:
 def fake_client(monkeypatch: pytest.MonkeyPatch) -> None:
     FakeClient.instances = []
     FakeClient.fail_connects = 0
+    FakeClient.fail_publish = False
     monkeypatch.setattr(aiomqtt, "Client", FakeClient)
 
 
@@ -198,6 +202,24 @@ def test_session_publishes_will_online_and_offline(
     assert client.exited
     assert "TLS is off" in caplog.text
     assert "secret" not in caplog.text
+
+
+def test_lost_connection_at_stop_is_not_a_session_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def scenario() -> None:
+        bridge = Bridge(settings(tmp_path), Topics(), backoff=NoBackoff())
+        task = asyncio.create_task(bridge.run())
+        await bridge.wait_connected()
+        FakeClient.fail_publish = True
+        bridge.stop()
+        await task
+
+    with caplog.at_level(logging.INFO):
+        run(scenario())
+    assert "MQTT session failed" not in caplog.text
+    assert "MQTT shutdown incomplete" in caplog.text
+    assert len(FakeClient.instances) == 1
 
 
 def test_outbox_keeps_the_last_payload_per_topic(tmp_path: Path) -> None:

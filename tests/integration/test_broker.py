@@ -171,7 +171,7 @@ def test_session(name: str, tmp_path: Path) -> None:
             await task
             await obs.wait_for(TOPICS.bridge_state, b"offline")
             assert await retained(TOPICS.bridge_state) == b"offline"
-            await obs.clear(state, availability, discovery)
+            await obs.clear(state, availability, discovery, TOPICS.bridge_state)
 
     run(scenario())
 

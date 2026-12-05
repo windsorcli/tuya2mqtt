@@ -268,12 +268,16 @@ class Bridge:
             finally:
                 self._connected.clear()
             if stopped:
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(DRAIN_TIMEOUT):
-                        await self._drain(client)
-                        await client.publish(
-                            self._topics.bridge_state, b"offline", qos=QOS, retain=True
-                        )
+                await self._shutdown(client)
+
+    async def _shutdown(self, client: aiomqtt.Client) -> None:
+        """Flush the outbox and publish `offline`. On failure the broker sends the will."""
+        try:
+            async with asyncio.timeout(DRAIN_TIMEOUT):
+                await self._drain(client)
+                await client.publish(self._topics.bridge_state, b"offline", qos=QOS, retain=True)
+        except (TimeoutError, aiomqtt.MqttError) as err:
+            log.info("MQTT shutdown incomplete: %s", err, extra={"event": "mqtt_disconnect"})
 
     async def _serve(self, client: aiomqtt.Client) -> bool:
         """Read and write until the session fails or `stop()`. Return True on `stop()`."""
