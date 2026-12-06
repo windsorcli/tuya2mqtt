@@ -957,6 +957,10 @@ def _build_entity(
     )
 
 
+def _present(dp: DpSpec | None, reported: Mapping[int, object]) -> DpSpec | None:
+    return None if dp is not None and dp.optional and dp.dp not in reported else dp
+
+
 def _build_light(
     spec: EntitySpec,
     mapping: Mapping[int, MappingDp],
@@ -966,8 +970,9 @@ def _build_light(
     by_name = {d.name: d for d in spec.dps}
     switch_dp, bright_dp = by_name.get("switch"), by_name.get("brightness")
     temp_dp = by_name.get("color_temp")
-    if reported and temp_dp is not None and temp_dp.optional and temp_dp.dp not in reported:
-        temp_dp = None
+    if reported:
+        bright_dp = _present(bright_dp, reported)
+        temp_dp = _present(temp_dp, reported)
     if switch_dp is None:
         return None
     base = spec.name or spec.hint or "light"
@@ -1018,7 +1023,7 @@ def build_profile(
 ) -> Profile:
     """Make a profile from a profile file. Skip each entity that the bridge cannot support.
 
-    If `reported` has DPs, a light drops its optional color temperature DP when absent from it.
+    If `reported` has DPs, a light drops each optional level DP that is not in it.
     """
     keys = _Keys()
     entities: list[Entity] = []

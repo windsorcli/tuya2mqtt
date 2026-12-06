@@ -320,3 +320,9 @@ def test_optional_color_temp_needs_a_reported_dp() -> None:
 def test_color_temp_with_empty_range_is_dropped() -> None:
     flat = OPTIONAL_TEMP.replace("min: 0, max: 1000}}\n", "min: 5, max: 5}}\n")
     assert profiles.build_profile(_doc(flat), {}, "t", {3: 5}).lights[0].color_temp is None
+
+
+def test_optional_brightness_needs_a_reported_dp() -> None:
+    text = LIGHT.replace("brightness, type: integer,", "brightness, type: integer, optional: true,")
+    light = profiles.build_profile(_doc(text), {}, "t", {1: True}).lights[0]
+    assert light.brightness is None
