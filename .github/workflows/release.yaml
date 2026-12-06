@@ -77,7 +77,8 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           cosign verify-attestation "$IMAGE@$DIGEST" --type spdxjson \
             --certificate-identity "$IDENTITY" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            > /dev/null
           for attempt in 1 2 3; do
             timeout 60 gh attestation verify "oci://$IMAGE@$DIGEST" --repo "${{ github.repository }}" && exit 0
             export GH_DEBUG=api
