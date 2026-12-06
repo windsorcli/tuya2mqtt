@@ -152,5 +152,5 @@ def test_light_brightness_minimum_and_color_temp() -> None:
     assert payload["brightness_command_template"] == "{{ [value | int, 10] | max }}"
     assert payload["color_temp_kelvin"] is True
     assert payload["min_kelvin"] == 2700
-    assert payload["color_temp_kelvin_command_topic"].endswith("/lamp_color_temp/set")
+    assert payload["color_temp_command_topic"].endswith("/lamp_color_temp/set")
     assert not any("lamp_color_temp/config" in m.topic for m in msgs)
