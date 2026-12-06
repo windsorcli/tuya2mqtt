@@ -13,3 +13,10 @@ entities:
         range:
           min: 10
           max: 1000
+      - id: 23
+        name: color_temp
+        type: integer
+        optional: true
+        range:
+          min: 0
+          max: 1000

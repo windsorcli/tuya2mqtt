@@ -957,12 +957,22 @@ def _build_entity(
     )
 
 
+def _present(dp: DpSpec | None, reported: Mapping[int, object]) -> DpSpec | None:
+    return None if dp is not None and dp.optional and dp.dp not in reported else dp
+
+
 def _build_light(
-    spec: EntitySpec, mapping: Mapping[int, MappingDp], keys: _Keys
+    spec: EntitySpec,
+    mapping: Mapping[int, MappingDp],
+    keys: _Keys,
+    reported: Mapping[int, object] | None,
 ) -> tuple[list[Entity], Light] | None:
     by_name = {d.name: d for d in spec.dps}
     switch_dp, bright_dp = by_name.get("switch"), by_name.get("brightness")
     temp_dp = by_name.get("color_temp")
+    if reported:
+        bright_dp = _present(bright_dp, reported)
+        temp_dp = _present(temp_dp, reported)
     if switch_dp is None:
         return None
     base = spec.name or spec.hint or "light"
@@ -1005,8 +1015,16 @@ def _light_level(
     return entity if entity is not None and entity.writable else None
 
 
-def build_profile(doc: ProfileDoc, mapping: Mapping[int, MappingDp], source: str) -> Profile:
-    """Make a profile from a profile file. Skip each entity that the bridge cannot support."""
+def build_profile(
+    doc: ProfileDoc,
+    mapping: Mapping[int, MappingDp],
+    source: str,
+    reported: Mapping[int, object] | None = None,
+) -> Profile:
+    """Make a profile from a profile file. Skip each entity that the bridge cannot support.
+
+    If `reported` has DPs, a light drops each optional level DP that is not in it.
+    """
     keys = _Keys()
     entities: list[Entity] = []
     lights: list[Light] = []
@@ -1015,7 +1033,7 @@ def build_profile(doc: ProfileDoc, mapping: Mapping[int, MappingDp], source: str
             log.warning("profile entity skipped: unsupported type %s", spec.entity)
             continue
         if spec.entity == "light":
-            built = _build_light(spec, mapping, keys)
+            built = _build_light(spec, mapping, keys, reported)
             if built is None:
                 log.warning("profile entity skipped: light needs a switch DP")
                 continue
@@ -1082,14 +1100,14 @@ def select_profile(
     ]
     for source, docs in candidates:
         for doc in docs[:1]:
-            profile = build_profile(doc, parsed, source)
+            profile = build_profile(doc, parsed, source, reported)
             if profile.entities:
                 return profile
     from_mapping = profile_from_mapping(parsed)
     if from_mapping is not None:
         return from_mapping
     for doc in _first(catalog.builtin, category or "", "categories")[:1]:
-        profile = build_profile(doc, parsed, "builtin")
+        profile = build_profile(doc, parsed, "builtin", reported)
         if profile.entities:
             return profile
     return fallback_profile(reported or {})
