@@ -9,7 +9,7 @@ entities:
         name: sensor
         type: integer
         class: measurement
-        unit: C
+        unit: "°C"
         mapping:
           - scale: 10
   - entity: sensor
