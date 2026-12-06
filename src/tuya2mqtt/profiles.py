@@ -53,7 +53,7 @@ _BOUND: Final = 10**12
 
 DEVICE_ID_RE: Final = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _KEY_RE: Final = re.compile(r"[a-z0-9_]{1,64}")
-_CLASS_RE: Final = re.compile(r"[a-z_]{1,32}")
+_CLASS_RE: Final = re.compile(r"[a-z_][a-z0-9_]{0,31}")
 _NUMBER_RE: Final = re.compile(r"-?[0-9]{1,15}(\.[0-9]{1,15})?")
 _CONTROL_RE: Final = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -527,7 +527,7 @@ def _bool(value: object, where: str) -> bool:
 def _word(value: object, where: str) -> str:
     text = _text(value, where)
     if not _CLASS_RE.fullmatch(text):
-        raise ProfileError(f"{where} must use lowercase letters and underscores")
+        raise ProfileError(f"{where} must use lowercase letters, digits, and underscores")
     return text
 
 
@@ -1023,12 +1023,15 @@ def build_profile(
 ) -> Profile:
     """Make a profile from a profile file. Skip each entity that the bridge cannot support.
 
-    If `reported` has DPs, a light drops each optional level DP that is not in it.
+    If `reported` has DPs, skip each entity whose DPs are all optional and not reported.
+    A light drops each optional level DP that is not in it.
     """
     keys = _Keys()
     entities: list[Entity] = []
     lights: list[Light] = []
     for spec in doc.entities:
+        if reported and spec.dps and all(d.optional and d.dp not in reported for d in spec.dps):
+            continue
         if spec.entity not in _SUPPORTED:
             log.warning("profile entity skipped: unsupported type %s", spec.entity)
             continue

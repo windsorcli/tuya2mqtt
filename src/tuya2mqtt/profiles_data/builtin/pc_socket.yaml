@@ -1,0 +1,16 @@
+name: Two-outlet power strip
+categories: [pc]
+entities:
+  - entity: switch
+    name: Outlet 1
+    dps:
+      - id: 1
+        name: switch
+        type: boolean
+  - entity: switch
+    name: Outlet 2
+    dps:
+      - id: 2
+        name: switch
+        type: boolean
+        optional: true

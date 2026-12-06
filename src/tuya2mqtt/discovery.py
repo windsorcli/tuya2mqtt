@@ -197,12 +197,12 @@ def _light_payload(settings: Settings, device: Device, light: Light) -> dict[str
         payload["color_temp_kelvin"] = True
         payload["min_kelvin"] = LIGHT_MIN_KELVIN
         payload["max_kelvin"] = LIGHT_MAX_KELVIN
-        payload["color_temp_kelvin_state_topic"] = topics.state(dev, temp.key)
-        payload["color_temp_kelvin_command_topic"] = topics.command(dev, temp.key)
+        payload["color_temp_state_topic"] = topics.state(dev, temp.key)
+        payload["color_temp_command_topic"] = topics.command(dev, temp.key)
         to_raw = f"{lo} + (value | int - {LIGHT_MIN_KELVIN}) * {hi - lo} / {span}"
         to_kelvin = f"{LIGHT_MIN_KELVIN} + (value | float - {lo}) * {span} / {hi - lo}"
-        payload["color_temp_kelvin_command_template"] = f"{{{{ ({to_raw}) | round | int }}}}"
-        payload["color_temp_kelvin_value_template"] = f"{{{{ ({to_kelvin}) | round | int }}}}"
+        payload["color_temp_command_template"] = f"{{{{ ({to_raw}) | round | int }}}}"
+        payload["color_temp_value_template"] = f"{{{{ ({to_kelvin}) | round | int }}}}"
     return payload
 
 
