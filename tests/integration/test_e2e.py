@@ -78,8 +78,10 @@ def test_bridge_end_to_end(tmp_path: Path) -> None:
             assert commands(rt, "accepted") == 1
 
             if BROKER == "mosquitto":
-                await asyncio.to_thread(restart_broker)
+                # Watch during the restart: the bridge can reconnect before the command returns.
+                restart = asyncio.create_task(asyncio.to_thread(restart_broker))
                 await until(lambda: not rt.bridge.connected)
+                await restart
                 await until(lambda: rt.bridge.connected)
             assert await retained(state) == b"ON"
             assert await retained(availability) == b"online"
