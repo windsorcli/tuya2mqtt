@@ -134,14 +134,16 @@ async def observer() -> AsyncIterator[Observer]:
 
 
 async def retained(topic: str) -> bytes:
-    async with observer_client() as client:
-        await client.subscribe(topic, qos=1)
-        async with asyncio.timeout(10):
-            async for m in client.messages:
-                assert m.retain
+    """Return the payload that the broker has retained on `topic`."""
+    async with asyncio.timeout(10):
+        while True:
+            async with observer_client() as client:
+                await client.subscribe(topic, qos=1)
+                m = await anext(aiter(client.messages))
+            # A live publish has the flag off, so subscribe again for the stored copy.
+            if m.retain:
                 assert isinstance(m.payload, bytes)
                 return m.payload
-    raise AssertionError(topic)
 
 
 def fast() -> Backoff:
