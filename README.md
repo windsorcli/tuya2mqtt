@@ -69,7 +69,7 @@ item has these fields:
 - `version`: the Tuya protocol version.
 - `profile`: the name of the profile that the device uses.
 - `connected`: `true` when the bridge has a session with the device.
-- `last_seen`: the time of the last message from the device.
+- `last_seen`: the time of the last message from the device, or `null` before the first.
 
 ## Security
 
