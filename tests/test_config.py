@@ -31,6 +31,17 @@ def test_minimal_config_uses_the_defaults() -> None:
     assert cfg.log_level == "info"
 
 
+def test_discovery_is_off_by_default() -> None:
+    assert config.load_text(MINIMAL).discovery.subnets == ()
+
+
+def test_discovery_subnets() -> None:
+    cfg = config.load_text(MINIMAL + "discovery:\n  subnets: [192.168.1.0/24, 10.0.0.4/32]\n")
+    assert [str(n) for n in cfg.discovery.subnets] == ["192.168.1.0/24", "10.0.0.4/32"]
+    limit = config.load_text(MINIMAL + "discovery: {subnets: [10.0.0.0/22]}\n")
+    assert len(limit.discovery.subnets) == 1
+
+
 def test_full_config() -> None:
     cfg = config.load_text(
         """
@@ -106,6 +117,13 @@ def test_large_file_is_rejected(tmp_path: Path) -> None:
         (MINIMAL + "min_version: 3.4\n", "min_version must be a quoted string"),
         (MINIMAL + "log_level: trace\n", "log_level must be one of"),
         (MINIMAL + "base_topic: a/b\n", "base_topic must be"),
+        (MINIMAL + "discovery: {subnets: 192.168.1.0/24}\n", "discovery.subnets must be a list"),
+        (MINIMAL + "discovery: {subnets: [1]}\n", "discovery.subnets must be a list"),
+        (MINIMAL + "discovery: {subnets: [nope]}\n", "discovery.subnets must be a list"),
+        (MINIMAL + "discovery: {subnets: [192.168.1.5/24]}\n", "no host bits set"),
+        (MINIMAL + "discovery: {subnets: ['fd00::/64']}\n", "discovery.subnets must be a list"),
+        (MINIMAL + "discovery: {subnets: [10.0.0.0/22, 10.1.0.0/24]}\n", "at most 1024"),
+        (MINIMAL + "discovery: {range: x}\n", "discovery.range is not a setting"),
         (MINIMAL + "homeassistant: {status_topic: 'ha/#'}\n", "status_topic must be a topic"),
         (MINIMAL + "homeassistant: {discovery_topic: 'a//b'}\n", "discovery_topic must be a"),
         (MINIMAL.replace("broker.local", '"bad\\x01host"'), "control character"),

@@ -18,6 +18,7 @@ from tuya2mqtt.device_worker import (
     DeviceEvent,
     DeviceWorker,
     DpUpdate,
+    Moved,
 )
 from tuya2mqtt.devices import DeviceSpec, TinyTuyaClient
 
@@ -404,3 +405,43 @@ def test_two_workers_share_the_one_session_slot(caplog: pytest.LogCaptureFixture
     assert {f.code for f in failures} == {"914"}
     events = {getattr(r, "event", None) for r in caplog.records}
     assert "device_session_rejected" in events
+
+
+def test_worker_moves_to_the_address_that_locate_returns(worker_factory: Any) -> None:
+    events, factory = Events(), FakeClientFactory({"1": True}, connect_failures=3)
+    asked: list[str] = []
+
+    def locate(spec: DeviceSpec) -> str:
+        asked.append(spec.ip)
+        return "127.0.0.9"
+
+    worker = worker_factory(factory, events, locate=locate)
+    assert events.wait(online_count(1))
+    assert asked == ["127.0.0.1"]
+    assert Moved(DEVICE_ID, "127.0.0.1", "127.0.0.9") in events.items
+    assert worker.spec.ip == "127.0.0.9"
+
+
+def test_worker_does_not_locate_before_three_failures(worker_factory: Any) -> None:
+    events, factory = Events(), FakeClientFactory({"1": True}, connect_failures=2)
+    asked: list[str] = []
+    worker_factory(factory, events, locate=lambda s: asked.append(s.ip))
+    assert events.wait(online_count(1))
+    assert asked == []
+
+
+def test_worker_keeps_its_address_when_locate_finds_nothing(worker_factory: Any) -> None:
+    events, factory = Events(), FakeClientFactory({"1": True}, connect_failures=4)
+    worker = worker_factory(factory, events, locate=lambda s: None)
+    assert events.wait(online_count(1))
+    assert worker.spec.ip == "127.0.0.1"
+    assert not any(isinstance(e, Moved) for e in events.items)
+
+
+def test_worker_survives_a_locate_error(worker_factory: Any) -> None:
+    def locate(spec: DeviceSpec) -> str:
+        raise RuntimeError("boom")
+
+    events, factory = Events(), FakeClientFactory({"1": True}, connect_failures=4)
+    worker_factory(factory, events, locate=locate)
+    assert events.wait(online_count(1))

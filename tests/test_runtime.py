@@ -1,5 +1,8 @@
 import asyncio
+import functools
+import ipaddress
 import json
+import socket
 import urllib.request
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -10,11 +13,13 @@ import pytest
 from fakes.fake_device import FakeClientFactory, FakeDeviceClient
 from test_mqtt import FakeClient, NoBackoff, fake_client, message, settings, until
 from tuya2mqtt import health
-from tuya2mqtt.config import Config, HomeAssistantSettings, MetricsSettings
+from tuya2mqtt import runtime as runtime_module
+from tuya2mqtt.config import Config, DiscoverySettings, HomeAssistantSettings, MetricsSettings
 from tuya2mqtt.device_worker import Availability, Backoff, DpUpdate
 from tuya2mqtt.devices import DeviceError, DeviceSpec, Interruptible, TinyTuyaClient, UpdatesDps
 from tuya2mqtt.mqtt import Command
 from tuya2mqtt.profiles import Catalog, load_catalog
+from tuya2mqtt.rediscovery import Rediscovery
 from tuya2mqtt.runtime import COMMAND_BURST, Runtime, TokenBucket, _reporting
 
 __all__ = ["fake_client"]
@@ -348,3 +353,52 @@ def test_the_wrapped_client_keeps_its_optional_methods() -> None:
     plain = _reporting(FakeClientFactory()(SWITCH), lambda ok: None)
     assert isinstance(plain, UpdatesDps)
     assert not isinstance(plain, Interruptible)
+
+
+class AddressFactory(FakeClientFactory):
+    """Connects only at `address`; every other address refuses."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__({"1": True})
+        self.address = address
+        self.seen: list[str] = []
+
+    def __call__(self, spec: DeviceSpec) -> FakeDeviceClient:
+        self.seen.append(spec.ip)
+        if spec.ip != self.address:
+            self.connect_failures = 1
+        return super().__call__(spec)
+
+
+def test_device_moves_to_the_address_that_discovery_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    monkeypatch.setattr(runtime_module, "Rediscovery", functools.partial(Rediscovery, port=port))
+    factory = AddressFactory("127.0.0.1")
+    rt = runtime(
+        tmp_path,
+        factory,
+        discovery=DiscoverySettings((ipaddress.IPv4Network("127.0.0.1/32"),)),
+    )
+    topics = rt.bridge.topics
+
+    async def body(stop: asyncio.Event) -> FakeClient:
+        await rt.bridge.wait_connected()
+        client = FakeClient.instances[0]
+        await until(lambda: b"online" in published(client, topics.availability(SWITCH.id)))
+        return client
+
+    try:
+        client = serve(rt, body)
+    finally:
+        listener.close()
+    devices = json.loads(published(client, topics.bridge_devices)[-1])
+    assert devices[0]["ip"] == "127.0.0.1"
+    assert SWITCH.ip == "192.0.2.10"
+    assert not (tmp_path / "devices.json").exists()
+
+
+def test_discovery_is_off_without_subnets(tmp_path: Path) -> None:
+    assert runtime(tmp_path, FakeClientFactory())._rediscovery is None
