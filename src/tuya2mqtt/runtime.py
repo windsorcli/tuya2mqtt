@@ -323,6 +323,7 @@ class Runtime:
         items = [
             {
                 f["id"]: d.spec.id,
+                f["name"]: d.spec.name,
                 f["ip"]: d.spec.ip,
                 f["version"]: d.spec.version,
                 f["profile"]: d.profile.name,

@@ -57,6 +57,20 @@ entities in this profile are read-only: a boolean DP is a
 `binary_sensor`, and each other DP is a `sensor`. To control the
 device, add a user profile for its device ID or product ID.
 
+### Bridge topics
+
+The bridge publishes a retained JSON array to `<base>/bridge/devices`. Each
+item has these fields:
+
+- `id`: the Tuya device ID.
+- `name`: the `name` of the device in `devices.json`. A client can use it to
+  find the current ID of a device after a new pairing.
+- `ip`: the IP address of the device.
+- `version`: the Tuya protocol version.
+- `profile`: the name of the profile that the device uses.
+- `connected`: `true` when the bridge has a session with the device.
+- `last_seen`: the time of the last message from the device, or `null` before the first.
+
 ## Security
 
 ## Development
