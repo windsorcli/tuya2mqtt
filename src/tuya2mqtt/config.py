@@ -6,6 +6,7 @@ of the wrong type. The file holds no secret value: each secret is a `*_file` pat
 Error messages name the setting and never repeat its value.
 """
 
+import ipaddress
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ import yaml
 
 from tuya2mqtt.devices import DEFAULT_MIN_VERSION, VERSIONS
 from tuya2mqtt.mqtt import MqttSettings, TlsSettings
+from tuya2mqtt.rediscovery import MAX_ADDRESSES, address_count
 from tuya2mqtt.topics import PayloadError, Topics
 
 DEFAULT_PATH: Final = Path("/run/config/tuya2mqtt.yaml")
@@ -49,11 +51,17 @@ class HomeAssistantSettings:
 
 
 @dataclass(frozen=True)
+class DiscoverySettings:
+    subnets: tuple[ipaddress.IPv4Network, ...] = ()
+
+
+@dataclass(frozen=True)
 class Config:
     mqtt: MqttSettings
     devices_file: Path
     metrics: MetricsSettings = field(default_factory=MetricsSettings)
     homeassistant: HomeAssistantSettings = field(default_factory=HomeAssistantSettings)
+    discovery: DiscoverySettings = field(default_factory=DiscoverySettings)
     base_topic: str = "tuya2mqtt"
     profiles_dir: Path | None = None
     min_version: str = DEFAULT_MIN_VERSION
@@ -263,6 +271,24 @@ def _homeassistant(doc: dict[str, object]) -> HomeAssistantSettings:
     )
 
 
+def _discovery(doc: dict[str, object]) -> DiscoverySettings:
+    _only(doc, ("subnets",), "discovery.")
+    value = doc.get("subnets", [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError("discovery.subnets must be a list of IPv4 CIDRs")
+    subnets: list[ipaddress.IPv4Network] = []
+    for item in value:
+        try:
+            subnets.append(ipaddress.IPv4Network(item.strip()))
+        except ValueError:
+            raise ConfigError(
+                "discovery.subnets must be a list of IPv4 CIDRs with no host bits set"
+            ) from None
+    if address_count(subnets) > MAX_ADDRESSES:
+        raise ConfigError(f"discovery.subnets must have at most {MAX_ADDRESSES} addresses")
+    return DiscoverySettings(tuple(subnets))
+
+
 def _base_topic(value: object, where: str) -> str:
     if not isinstance(value, str) or not _BASE_RE.fullmatch(value):
         raise ConfigError(f"{where} must be 1 to 64 letters, digits, _ or -")
@@ -281,6 +307,7 @@ def _build(doc: dict[str, object]) -> Config:
         "metrics",
         "base_topic",
         "homeassistant",
+        "discovery",
         "devices_file",
         "profiles_dir",
         "min_version",
@@ -302,6 +329,7 @@ def _build(doc: dict[str, object]) -> Config:
         devices_file=_path(doc["devices_file"], "devices_file"),
         metrics=_metrics(_section(doc.get("metrics", {}), "metrics")),
         homeassistant=_homeassistant(_section(doc.get("homeassistant", {}), "homeassistant")),
+        discovery=_discovery(_section(doc.get("discovery", {}), "discovery")),
         base_topic=_base_topic(doc.get("base_topic", "tuya2mqtt"), "base_topic"),
         profiles_dir=_optional(doc, "profiles_dir", "profiles_dir", _path),
         min_version=_version(doc.get("min_version", DEFAULT_MIN_VERSION), "min_version"),

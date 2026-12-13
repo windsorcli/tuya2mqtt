@@ -13,7 +13,7 @@ import logging
 import queue
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, cast
@@ -26,6 +26,7 @@ from tuya2mqtt.device_worker import (
     ConnectFailed,
     DeviceWorker,
     DpUpdate,
+    Moved,
 )
 from tuya2mqtt.devices import (
     DeviceClient,
@@ -38,6 +39,7 @@ from tuya2mqtt.metrics import MetricsServer, Registry
 from tuya2mqtt.mqtt import Backoff as MqttBackoff
 from tuya2mqtt.mqtt import Bridge, Command
 from tuya2mqtt.profiles import Catalog, FormatError, Profile, ValidationError, select_profile
+from tuya2mqtt.rediscovery import Rediscovery
 
 log = logging.getLogger(__name__)
 
@@ -202,9 +204,18 @@ class Runtime:
                 ha=self._ha_device(spec),
                 bucket=TokenBucket(COMMAND_RATE, COMMAND_BURST, clock),
             )
+        self._rediscovery = (
+            Rediscovery(cfg.discovery.subnets, client_factory, self._addresses_in_use)
+            if cfg.discovery.subnets
+            else None
+        )
         self._events: asyncio.Queue[object] = asyncio.Queue()
         self._devices_dirty = False
         self.metrics_server: MetricsServer | None = None
+
+    def _addresses_in_use(self) -> list[str]:
+        # Read from a probe thread; a stale value only costs one extra connect.
+        return [d.spec.ip for d in list(self._devices.values()) if d.online]
 
     async def run(self, stop: asyncio.Event) -> None:
         """Serve until `stop` is set or the MQTT session ends with an error."""
@@ -250,11 +261,14 @@ class Runtime:
             backoff=backoff,
             force_dps=[str(dp) for dp in forced],
             on_connect_failed=post,
+            locate=self._rediscovery.locate if self._rediscovery else None,
         )
 
     async def _shutdown(
         self, bridge_task: asyncio.Task[None], helpers: list[asyncio.Task[None]]
     ) -> None:
+        if self._rediscovery is not None:
+            self._rediscovery.stop()
         workers = [d.worker for d in self._devices.values() if d.worker is not None]
         for worker in workers:
             worker.stop(0)
@@ -386,6 +400,8 @@ class Runtime:
                     self._on_availability(event)
                 case CommandResult():
                     self._on_result(event)
+                case Moved():
+                    self._on_moved(event)
                 case ConnectFailed():
                     if event.device_id in self._devices:
                         self.registry.count_connect_failure(event.device_id, event.code)
@@ -471,6 +487,12 @@ class Runtime:
             dev.pending = 0
         self.bridge.publish_availability(dev.spec.id, event.online)
         self._publish_devices()
+
+    def _on_moved(self, event: Moved) -> None:
+        dev = self._devices.get(event.device_id)
+        if dev is not None:
+            dev.spec = replace(dev.spec, ip=event.new_ip)
+            self._publish_devices()
 
     def _on_result(self, event: CommandResult) -> None:
         dev = self._devices.get(event.device_id)

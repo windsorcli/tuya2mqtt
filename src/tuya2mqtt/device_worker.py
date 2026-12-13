@@ -27,6 +27,10 @@ Optional keywords:
   rejected session: a wrong key or version, or another client that
   holds the one LAN session of the device. The worker logs it as
   `device_session_rejected` with a hint.
+- `locate(spec)` returns a new IP address for the device, or None. After
+  `LOCATE_AFTER_FAILURES` failed connects in a row, the worker calls it
+  from its own thread. When it returns a new address, the worker emits
+  `Moved`, connects to that address at once, and keeps it in memory only.
 
 `stop()` interrupts a client that implements `Interruptible`, so a slow
 connect does not delay it.
@@ -43,7 +47,7 @@ import random
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
@@ -85,9 +89,19 @@ class ConnectFailed:
     code: str
 
 
-DeviceEvent = DpUpdate | Availability
+@dataclass(frozen=True)
+class Moved:
+    """A device that answers at a new IP address."""
+
+    device_id: str
+    old_ip: str
+    new_ip: str
+
+
+DeviceEvent = DpUpdate | Availability | Moved
 
 _SESSION_REJECTED = "914"
+LOCATE_AFTER_FAILURES = 3
 
 
 class Backoff:
@@ -129,6 +143,7 @@ class DeviceWorker:
         force_dps: Sequence[str] = (),
         force_interval: float = 30.0,
         on_connect_failed: Callable[[ConnectFailed], object] | None = None,
+        locate: Callable[[DeviceSpec], str | None] | None = None,
     ) -> None:
         """Prepare the worker thread. Call `start` to run it."""
         self.spec = spec
@@ -140,6 +155,8 @@ class DeviceWorker:
         self._force_dps = tuple(force_dps)
         self._force_interval = force_interval
         self._on_connect_failed = on_connect_failed
+        self._locate = locate
+        self._failures = 0
         self._client: DeviceClient | None = None
         self._client_lock = threading.Lock()
         self._stop = threading.Event()
@@ -181,8 +198,11 @@ class DeviceWorker:
                     client.close()
                 if not self._stop.is_set():
                     self._connect_failed(exc)
+                    if self._relocate():
+                        continue
                 self._wait_backoff()
                 continue
+            self._failures = 0
             self._backoff.reset()
             self._log("device_connected", "Device connected", logging.INFO)
             self._emit(Availability(self.spec.id, online=True))
@@ -235,6 +255,31 @@ class DeviceWorker:
                 self._log_error(
                     "device_event_dropped", "Cannot deliver connect failure", callback_exc
                 )
+
+    def _relocate(self) -> bool:
+        """Ask `locate` for a new address after repeated failures. Return True on a move."""
+        self._failures += 1
+        if self._locate is None or self._failures < LOCATE_AFTER_FAILURES:
+            return False
+        try:
+            new_ip = self._locate(self.spec)
+        except Exception as exc:
+            self._log_error("device_locate_failed", "Cannot look for the device", exc)
+            return False
+        old_ip = self.spec.ip
+        if new_ip is None or new_ip == old_ip or self._stop.is_set():
+            return False
+        self.spec = replace(self.spec, ip=new_ip)
+        self._failures = 0
+        self._backoff.reset()
+        log.info(
+            "Device moved from %s to %s",
+            old_ip,
+            new_ip,
+            extra={"event": "device_moved", "device_id": self.spec.id},
+        )
+        self._emit(Moved(self.spec.id, old_ip, new_ip))
+        return True
 
     def _send_commands(self, client: DeviceClient) -> None:
         while True:

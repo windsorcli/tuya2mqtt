@@ -9,14 +9,52 @@ logs its ID and name.
 
 Give each device a fixed IP address, for example with a DHCP
 reservation on your router. The bridge connects to the `ip` of each
-device in `devices.json` on TCP port 6668, and it does not find devices
-on the LAN. When a device gets a new address, the bridge cannot connect
-to it. Run the tinytuya CLI again to write a new `devices.json`, then
-restart the bridge.
+device in `devices.json` on TCP port 6668. By default, the bridge does
+not find a device that gets a new address. Run the tinytuya CLI again to
+write a new `devices.json`, then restart the bridge, or turn on
+[discovery](#discovery).
 
 ## Quick start
 
 ## Configuration
+
+### Discovery
+
+Set `discovery.subnets` to a list of IPv4 CIDRs to let the bridge find a
+device again after DHCP gives it a new address. The default is an empty
+list, which turns discovery off.
+
+```yaml
+discovery:
+  subnets:
+    - 192.168.20.0/24
+```
+
+After 3 failed connects in a row, the bridge probes the subnets on TCP
+port 6668. It uses the local key of the device to confirm each address
+that answers, so only the device itself matches. The bridge does not call
+the Tuya cloud and does not add a new device. The new address stays in
+memory. The bridge does not write `devices.json` or `snapshot.json`, and
+after a restart it starts from the `ip` in `devices.json` again. Each
+move is logged at `info` level with the old and the new address. The
+`ip` field of `bridge/devices` shows the new address.
+
+Limits:
+
+- The subnets can hold at most 1024 addresses in total. The bridge does
+  not start when they hold more.
+- One probe runs at a time. It opens at most 16 connections at a time,
+  each with a 2 s timeout, and skips each address that has a device
+  session. Devices that wait share the next probe.
+- After a probe that finds nothing, the device waits at least 10 minutes
+  for the next probe.
+- A device on protocol 3.1 or 3.2 is not probed.
+- A probe session can hold the one LAN session of a device for a short
+  time, so another client can fail one connect.
+
+The bridge can reach TCP port 6668 on each address of the subnets. Allow
+that traffic in each firewall or network policy that sits between the
+bridge and the devices.
 
 ## Home Assistant
 
