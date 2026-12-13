@@ -88,6 +88,7 @@ def test_state_availability_devices_and_discovery(tmp_path: Path) -> None:
     assert info["version"] == "1.2.3"
     devices = json.loads(published(client, topics.bridge_devices)[-1])
     assert devices[0]["id"] == SWITCH.id
+    assert devices[0]["name"] == SWITCH.name
     assert devices[0]["profile"] == "Wall switch"
     assert devices[0]["last_seen"] is not None
     assert published(client, topics.discovery("switch", SWITCH.id, "switch"))

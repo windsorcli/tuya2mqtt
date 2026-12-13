@@ -20,6 +20,7 @@ LIGHT_MAX_KELVIN: Final = 6500
 # Field names of the items in `<base>/bridge/devices` and of `<base>/bridge/info`.
 DEVICES_FIELDS: Final = {
     "id": "id",
+    "name": "name",
     "ip": "ip",
     "version": "version",
     "profile": "profile",
