@@ -14,6 +14,8 @@ from typing import Any
 
 from tuya2mqtt.devices import DeviceError, DeviceSpec
 
+_WAKE: Any = object()
+
 
 class FakeClientFactory:
     def __init__(
@@ -21,11 +23,13 @@ class FakeClientFactory:
         initial: dict[str, Any] | None = None,
         connect_failures: int = 0,
         connect_error: str = "901",
+        receive_timeout: float = 0.01,
     ) -> None:
+        self.receive_timeout = receive_timeout
         self.initial = dict(initial or {})
         self.connect_failures = connect_failures
         self.connect_error = connect_error
-        self.incoming: queue.Queue[dict[str, Any] | Exception] = queue.Queue()
+        self.incoming: queue.Queue[Any] = queue.Queue()
         self.sent: list[dict[str, Any]] = []
         self.update_requests: list[list[str]] = []
         self.clients: list[FakeDeviceClient] = []
@@ -63,12 +67,17 @@ class FakeDeviceClient:
     def receive(self) -> dict[str, Any] | None:
         self._require()
         try:
-            item = self._factory.incoming.get(timeout=0.01)
+            item = self._factory.incoming.get(timeout=self._factory.receive_timeout)
         except queue.Empty:
+            return None
+        if item is _WAKE:
             return None
         if isinstance(item, Exception):
             raise item
-        return item
+        return dict(item)
+
+    def wake(self) -> None:
+        self._factory.incoming.put(_WAKE)
 
     def set_dps(self, dps: Mapping[str, Any]) -> None:
         self._require()
