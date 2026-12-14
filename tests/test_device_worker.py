@@ -445,3 +445,62 @@ def test_worker_survives_a_locate_error(worker_factory: Any) -> None:
     events, factory = Events(), FakeClientFactory({"1": True}, connect_failures=4)
     worker_factory(factory, events, locate=locate)
     assert events.wait(online_count(1))
+
+
+def sent_within(wait_for: Callable[[], bool], limit: float) -> bool:
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if wait_for():
+            return True
+        time.sleep(0.001)
+    return wait_for()
+
+
+def test_submit_wakes_a_worker_that_waits_in_receive(worker_factory: Any) -> None:
+    events, factory = Events(), FakeClientFactory(receive_timeout=1.0)
+    worker = worker_factory(factory, events)
+    assert events.wait(online_count(1))
+    time.sleep(0.1)
+    started = time.monotonic()
+    worker.submit({"1": True})
+    assert sent_within(lambda: factory.sent == [{"1": True}], 1.0)
+    assert time.monotonic() - started < 0.25
+
+
+def test_submit_wakes_a_tinytuya_client_in_receive() -> None:
+    events = Events()
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.4", {"1": False}) as device:
+
+        def client(s: DeviceSpec) -> TinyTuyaClient:
+            return TinyTuyaClient(s, port=device.port, connect_timeout=1, poll_timeout=2.0)
+
+        worker = DeviceWorker(SPEC, client, events, backoff=fast_backoff())
+        worker.start()
+        try:
+            assert events.wait(has_update({"1": False}))
+            time.sleep(0.1)
+            for value in (True, False, True):
+                started = time.monotonic()
+                worker.submit({"1": value})
+                assert events.wait(has_update({"1": value}), 1.0)
+                assert time.monotonic() - started < 0.5
+                time.sleep(0.05)
+            assert device.controls == [{"1": True}, {"1": False}, {"1": True}]
+        finally:
+            assert worker.stop(5)
+
+
+def test_stop_does_not_wait_for_the_poll_timeout() -> None:
+    events = Events()
+    with FakeTuyaDevice(DEVICE_ID, KEY, "3.4", {"1": False}) as device:
+
+        def client(s: DeviceSpec) -> TinyTuyaClient:
+            return TinyTuyaClient(s, port=device.port, connect_timeout=1, poll_timeout=2.0)
+
+        worker = DeviceWorker(SPEC, client, events, backoff=fast_backoff())
+        worker.start()
+        assert events.wait(online_count(1))
+        time.sleep(0.1)
+        started = time.monotonic()
+        assert worker.stop(5)
+        assert time.monotonic() - started < 1.0

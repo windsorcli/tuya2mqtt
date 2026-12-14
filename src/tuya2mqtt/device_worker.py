@@ -33,7 +33,8 @@ Optional keywords:
   `Moved`, connects to that address at once, and keeps it in memory only.
 
 `stop()` interrupts a client that implements `Interruptible`, so a slow
-connect does not delay it.
+connect does not delay it. `submit()` wakes a client that implements
+`Wakeable`, so a command does not wait for the end of a `receive`.
 
 `Availability(online=True)` follows each connect, and
 `Availability(online=False)` follows each disconnect, also at stop. A
@@ -51,7 +52,14 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
-from tuya2mqtt.devices import DeviceClient, DeviceError, DeviceSpec, Interruptible, UpdatesDps
+from tuya2mqtt.devices import (
+    DeviceClient,
+    DeviceError,
+    DeviceSpec,
+    Interruptible,
+    UpdatesDps,
+    Wakeable,
+)
 
 log = logging.getLogger(__name__)
 
@@ -180,6 +188,10 @@ class DeviceWorker:
     def submit(self, dps: Mapping[str, Any]) -> None:
         """Queue new DP values. Raise `queue.Full` when the queue is full."""
         self.commands.put_nowait(SetDps(MappingProxyType(dict(dps))))
+        with self._client_lock:
+            client: object = self._client
+        if isinstance(client, Wakeable):
+            client.wake()
 
     def _run(self) -> None:
         while not self._stop.is_set():

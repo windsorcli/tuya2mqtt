@@ -13,10 +13,11 @@ Interface:
 - `DeviceClient` is the protocol that `device_worker` uses.
   `TinyTuyaClient(spec)` is the implementation on TCP 6668. Each method
   raises `DeviceError` when the device does not answer correctly.
-- `UpdatesDps` and `Interruptible` are optional protocols.
-  `TinyTuyaClient` implements both. `update_dps(dps)` asks the device to
-  report DPs that a DP query does not return, for example power DPs.
-  `interrupt()` stops a blocking call from another thread.
+- `UpdatesDps`, `Interruptible`, and `Wakeable` are optional protocols.
+  `TinyTuyaClient` implements all three. `update_dps(dps)` asks the
+  device to report DPs that a DP query does not return, for example
+  power DPs. `interrupt()` stops a blocking call from another thread.
+  `wake()` ends a waiting `receive` at once, so the caller can send.
 
 `TinyTuyaClient.receive` raises `DeviceError("stale")` when no frame
 arrives within `idle_timeout`, so a half-open socket does not stay
@@ -33,6 +34,7 @@ import ipaddress
 import json
 import logging
 import re
+import select
 import socket
 import threading
 import time
@@ -311,6 +313,15 @@ class UpdatesDps(Protocol):
 
 
 @runtime_checkable
+class Wakeable(Protocol):
+    """A `DeviceClient` whose `receive` another thread can end early."""
+
+    def wake(self) -> None:
+        """Make the current or the next `receive` return. Do not raise."""
+        ...
+
+
+@runtime_checkable
 class Interruptible(Protocol):
     """A `DeviceClient` whose blocking calls another thread can stop."""
 
@@ -365,6 +376,8 @@ class TinyTuyaClient:
         self._device: Any = None
         self._last_frame = 0.0
         self._interrupted = threading.Event()
+        self._wake_recv: socket.socket | None = None
+        self._wake_send: socket.socket | None = None
 
     def __repr__(self) -> str:
         """Return the device ID and IP address, without the local key."""
@@ -394,6 +407,7 @@ class TinyTuyaClient:
         except Exception as exc:
             raise _wrap(exc) from None
         self._device = device
+        self._open_wake()
         self._check_interrupt()
         result = self._status(device)
         if device.dev_type == "device22":
@@ -406,9 +420,15 @@ class TinyTuyaClient:
     def receive(self) -> dict[str, Any] | None:
         """Wait up to the poll timeout. Return the changed DPs, or None.
 
-        Raise `DeviceError("stale")` when no frame arrived within `idle_timeout`.
+        `wake` ends the wait early. Raise `DeviceError("stale")` when no frame
+        arrived within `idle_timeout`.
         """
-        dps = _dps(self._call(self._require().receive))
+        device = self._require()
+        if self._wait_readable(device):
+            dps = _dps(self._call(device.receive))
+        else:
+            self._check_interrupt()
+            dps = None
         if time.monotonic() - self._last_frame > self._idle_timeout:
             raise DeviceError("stale", f"no frame from the device in {self._idle_timeout:g} s")
         return dps
@@ -430,6 +450,18 @@ class TinyTuyaClient:
         device, self._device = self._device, None
         if device is not None:
             device.close()
+        wake_recv, wake_send = self._wake_recv, self._wake_send
+        self._wake_recv = self._wake_send = None
+        for wake_socket in (wake_recv, wake_send):
+            if wake_socket is not None:
+                wake_socket.close()
+
+    def wake(self) -> None:
+        """Make the current or the next `receive` return before the poll timeout."""
+        wake_send = self._wake_send
+        if wake_send is not None:
+            with contextlib.suppress(OSError):
+                wake_send.send(b"\0")
 
     def interrupt(self) -> None:
         """Stop a blocking call from another thread. Later calls raise `DeviceError`."""
@@ -439,6 +471,28 @@ class TinyTuyaClient:
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
+
+    def _open_wake(self) -> None:
+        self._wake_recv, self._wake_send = socket.socketpair()
+        self._wake_recv.setblocking(False)
+        self._wake_send.setblocking(False)
+
+    def _wait_readable(self, device: Any) -> bool:
+        """Wait up to the poll timeout. Return True when the device socket has data."""
+        sock, wake_recv = device.socket, self._wake_recv
+        if sock is None or wake_recv is None:
+            return True
+        try:
+            readable, _, _ = select.select([sock, wake_recv], [], [], self._poll_timeout)
+            if wake_recv in readable:
+                while wake_recv.recv(4096):
+                    pass
+        except BlockingIOError:
+            pass
+        except (OSError, ValueError):
+            # The socket closed under us, so let tinytuya report the error.
+            return True
+        return sock in readable
 
     def _require(self) -> Any:
         if self._device is None:
