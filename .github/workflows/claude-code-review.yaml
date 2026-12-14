@@ -27,16 +27,39 @@ jobs:
       github.event.action != 'synchronize' &&
       github.event.pull_request.user.type != 'Bot' &&
       !github.event.pull_request.draft
+    # A newer run cancels an older one for the same PR.
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # ready_for_review can fire before its payload carries the pushed head.
+      - name: Resolve live head
+        id: head
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          live=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}" --jq .head.sha)
+          echo "sha=$live" >> "$GITHUB_OUTPUT"
+          if [ "$live" = "$EVENT_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Event head $EVENT_SHA is stale; $live gets its own run."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.head.outputs.current == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.head.outputs.sha }}
           fetch-depth: 0
       - name: Fetch base ref
+        if: steps.head.outputs.current == 'true'
         run: git fetch --depth=1 origin ${{ github.base_ref }}
-      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+      - if: steps.head.outputs.current == 'true'
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_SHA: ${{ steps.head.outputs.sha }}
           BASE_REF: ${{ github.base_ref }}
           GH_REPO: ${{ github.repository }}
         with:
@@ -107,12 +130,12 @@ jobs:
             --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Write"
             --disallowedTools WebSearch,WebFetch
       - name: Publish review
-        if: always()
+        if: always() && steps.head.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_SHA: ${{ steps.head.outputs.sha }}
         run: |
           # The publish script is CI infrastructure that lives on main, not in the
           # PR's own tree — a PR branch opened or last pushed before this script was
