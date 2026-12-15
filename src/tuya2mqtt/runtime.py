@@ -343,6 +343,7 @@ class Runtime:
                 f["profile"]: d.profile.name,
                 f["connected"]: d.online,
                 f["last_seen"]: d.last_seen,
+                f["exposes"]: discovery.exposes(d.profile),
             }
             for d in self._devices.values()
         ]
@@ -542,8 +543,12 @@ class Runtime:
             return "offline"
         if not dev.bucket.take():
             return "rate_limited"
+        dps = {str(entity.dp): value}
+        light = next((x for x in dev.profile.lights if x.brightness is entity), None)
+        if light is not None and isinstance(value, int) and value >= 1:
+            dps[str(light.switch.dp)] = True
         try:
-            dev.worker.submit({str(entity.dp): value})
+            dev.worker.submit(dps)
         except queue.Full:
             return "rate_limited"
         dev.pending += 1

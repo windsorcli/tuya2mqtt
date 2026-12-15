@@ -154,3 +154,79 @@ def test_light_brightness_minimum_and_color_temp() -> None:
     assert payload["min_kelvin"] == 2700
     assert payload["color_temp_command_topic"].endswith("/lamp_color_temp/set")
     assert not any("lamp_color_temp/config" in m.topic for m in msgs)
+
+
+def _builtin(name: str) -> profiles.Profile:
+    spec = next(d for d in profiles.load_builtin().docs if d.name == name)
+    return profiles.build_profile(spec, {}, "builtin")
+
+
+def test_exposes_of_a_light_has_state_brightness_and_color_temp() -> None:
+    items = discovery.exposes(_builtin("Dimmable light"))
+    assert len(items) == 1
+    assert items[0]["type"] == "light"
+    state, brightness, color_temp = items[0]["features"]
+    assert state == {
+        "type": "binary",
+        "name": "state",
+        "property": "light_switch",
+        "value_on": "ON",
+        "value_off": "OFF",
+        "access": 7,
+    }
+    assert brightness == {
+        "type": "numeric",
+        "name": "brightness",
+        "property": "light_brightness",
+        "value_min": 10,
+        "value_max": 1000,
+        "access": 7,
+    }
+    assert color_temp["kelvin_min"] == 2700
+    assert color_temp["kelvin_max"] == 6500
+
+
+def test_exposes_of_a_light_with_color_temp() -> None:
+    doc = profiles.parse_profile(
+        "name: t\nentities:\n  - entity: light\n    name: Lamp\n    dps:\n"
+        "      - {id: 1, name: switch, type: boolean}\n"
+        "      - {id: 2, name: brightness, type: integer, range: {min: 10, max: 1000}}\n"
+        "      - {id: 3, name: color_temp, type: integer, range: {min: 0, max: 1000}}\n",
+        "test",
+    )
+    profile = profiles.build_profile(doc, {}, "user:product")
+    features = discovery.exposes(profile)[0]["features"]
+    assert features[2] == {
+        "type": "numeric",
+        "name": "color_temp",
+        "property": "lamp_color_temp",
+        "value_min": 0,
+        "value_max": 1000,
+        "kelvin_min": 2700,
+        "kelvin_max": 6500,
+        "access": 7,
+    }
+
+
+def test_exposes_of_a_socket_lists_only_writable_switches() -> None:
+    items = discovery.exposes(_builtin("Socket with power monitoring"))
+    assert [i["type"] for i in items] == ["switch", "switch"]
+    assert [i["features"][0]["property"] for i in items] == ["switch", "switch_2"]
+
+
+def test_exposes_of_a_switch_profile() -> None:
+    assert discovery.exposes(_profile()) == [
+        {
+            "type": "switch",
+            "features": [
+                {
+                    "type": "binary",
+                    "name": "state",
+                    "property": "power",
+                    "value_on": "ON",
+                    "value_off": "OFF",
+                    "access": 7,
+                }
+            ],
+        }
+    ]

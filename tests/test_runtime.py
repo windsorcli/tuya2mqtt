@@ -402,3 +402,44 @@ def test_device_moves_to_the_address_that_discovery_finds(
 
 def test_discovery_is_off_without_subnets(tmp_path: Path) -> None:
     assert runtime(tmp_path, FakeClientFactory())._rediscovery is None
+
+
+LIGHT = DeviceSpec("light01", "Lamp", KEY, "192.0.2.12", "3.4", category="dj")
+
+
+def test_devices_list_has_exposes(tmp_path: Path) -> None:
+    rt = runtime(tmp_path, FakeClientFactory(), (SWITCH, LIGHT))
+    topics = rt.bridge.topics
+
+    async def body(stop: asyncio.Event) -> FakeClient:
+        await rt.bridge.wait_connected()
+        client = FakeClient.instances[0]
+        await until(lambda: published(client, topics.bridge_devices))
+        return client
+
+    client = serve(rt, body)
+    devices = {d["id"]: d for d in json.loads(published(client, topics.bridge_devices)[-1])}
+    assert [e["type"] for e in devices[SWITCH.id]["exposes"]] == ["switch"]
+    assert [e["type"] for e in devices[LIGHT.id]["exposes"]] == ["light"]
+    names = [f["name"] for f in devices[LIGHT.id]["exposes"][0]["features"]]
+    assert names == ["state", "brightness", "color_temp"]
+
+
+def test_brightness_turns_a_light_on_in_one_command(tmp_path: Path) -> None:
+    factory = FakeClientFactory(initial={"20": False, "22": 10})
+    rt = runtime(tmp_path, factory, (LIGHT,))
+
+    async def body(stop: asyncio.Event) -> None:
+        await until(
+            lambda: (
+                rt.registry.value(
+                    "tuya2mqtt_device_connected", device_id=LIGHT.id, device_name=LIGHT.name
+                )
+                == 1
+            )
+        )
+        assert rt.handle_command(Command(LIGHT.id, "light_brightness", "500")) == "pending"
+        await until(lambda: factory.sent)
+
+    serve(rt, body)
+    assert factory.sent == [{"22": 500, "20": True}]
