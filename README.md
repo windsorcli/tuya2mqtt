@@ -108,6 +108,22 @@ item has these fields:
 - `profile`: the name of the profile that the device uses.
 - `connected`: `true` when the bridge has a session with the device.
 - `last_seen`: the time of the last message from the device, or `null` before the first.
+- `exposes`: the settings that the device accepts through `set`, in a subset of the
+  Zigbee2MQTT exposes format. The array has one item for each `light` entity and each
+  writable `switch` entity of the profile, in profile order. An item has a `type`
+  (`light` or `switch`) and a `features` array. Each feature has a `name`, a `type`, a
+  `property`, and `access` 7. The `property` is the key level of the topic, for example
+  `light_switch` in `<base>/<device id>/light_switch/set`.
+  - `state` has `type` `binary`, `value_on` `ON`, and `value_off` `OFF`.
+  - `brightness` has `type` `numeric`, and `value_min` and `value_max` from the DP range.
+  - `color_temp` has `type` `numeric`, `value_min` and `value_max` from the DP range,
+    and `kelvin_min` 2700 and `kelvin_max` 6500.
+
+A `brightness` feature appears only when the profile has a brightness DP with a range,
+and a `color_temp` feature only when it has a color temperature DP with a range.
+
+A `set` message of 1 or more on the brightness key of a light turns the light on. The
+bridge sends the switch DP and the brightness DP in one Tuya command.
 
 ## Security
 

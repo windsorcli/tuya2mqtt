@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
-from typing import Final
+from typing import Any, Final
 
 from tuya2mqtt.profiles import DEVICE_ID_RE, Component, Entity, Light, Profile
 from tuya2mqtt.topics import Topics
@@ -16,6 +16,7 @@ _ORIGIN_NAME: Final = "tuya2mqtt"
 # Kelvin range that discovery gives to a light. The DP range maps onto it in a straight line.
 LIGHT_MIN_KELVIN: Final = 2700
 LIGHT_MAX_KELVIN: Final = 6500
+_EXPOSE_ACCESS: Final = 7
 
 # Field names of the items in `<base>/bridge/devices` and of `<base>/bridge/info`.
 DEVICES_FIELDS: Final = {
@@ -26,6 +27,7 @@ DEVICES_FIELDS: Final = {
     "profile": "profile",
     "connected": "connected",
     "last_seen": "last_seen",
+    "exposes": "exposes",
 }
 INFO_VERSION_FIELD: Final = "version"
 
@@ -81,6 +83,57 @@ def _dump(payload: dict[str, object]) -> str:
 
 def _number(value: Decimal) -> int | float:
     return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _level(entity: Entity, name: str, kelvin: bool = False) -> dict[str, object]:
+    low, high = entity.display_minimum, entity.display_maximum
+    feature: dict[str, object] = {
+        "type": "numeric",
+        "name": name,
+        "property": entity.key,
+        "value_min": _number(low) if low is not None else None,
+        "value_max": _number(high) if high is not None else None,
+    }
+    if kelvin:
+        feature["kelvin_min"] = LIGHT_MIN_KELVIN
+        feature["kelvin_max"] = LIGHT_MAX_KELVIN
+    feature["access"] = _EXPOSE_ACCESS
+    return feature
+
+
+def _state_feature(entity: Entity) -> dict[str, object]:
+    return {
+        "type": "binary",
+        "name": "state",
+        "property": entity.key,
+        "value_on": "ON",
+        "value_off": "OFF",
+        "access": _EXPOSE_ACCESS,
+    }
+
+
+def exposes(profile: Profile) -> list[dict[str, Any]]:
+    """Return the `exposes` of a device: one `light` or `switch` item for each controllable entity.
+
+    The format is a subset of the Zigbee2MQTT exposes format. The items follow the order of the
+    profile entities. A light has `state` and, when the profile has them, `brightness` and
+    `color_temp`. A `property` is the key level of the state and `set` topics.
+    """
+    lights = {light.switch.key: light for light in profile.lights}
+    members = profile.light_members
+    out: list[dict[str, Any]] = []
+    for entity in profile.entities:
+        light = lights.get(entity.key)
+        if light is not None:
+            features = [_state_feature(light.switch)]
+            if light.brightness is not None:
+                features.append(_level(light.brightness, "brightness"))
+            if light.color_temp is not None:
+                features.append(_level(light.color_temp, "color_temp", kelvin=True))
+            out.append({"type": "light", "features": features})
+        elif entity.key not in members and entity.component is Component.SWITCH and entity.writable:
+            out.append({"type": "switch", "features": [_state_feature(entity)]})
+    return out
 
 
 def _origin(settings: Settings) -> dict[str, str]:
