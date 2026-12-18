@@ -59,7 +59,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: 0.13.17
+          version: 0.14.0
       - run: uv lock --check
       - run: uv sync --frozen
       - run: uv run --no-sync ruff check .
@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: 0.13.17
+          version: 0.14.0
       - run: uv lock --check
       - run: uv sync --frozen
       - name: Run tests in a network namespace with only loopback
@@ -97,7 +97,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: 0.13.17
+          version: 0.14.0
       - run: uv sync --frozen
       - name: Audit the locked dependencies
         run: |
