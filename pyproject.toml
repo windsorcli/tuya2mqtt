@@ -2,7 +2,7 @@
 name = "tuya2mqtt"
 version = "0.0.0"
 description = "Bridge between Tuya local devices and MQTT"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.15,<3.16"
 license = "MIT"
 dependencies = [
     "aiomqtt",
